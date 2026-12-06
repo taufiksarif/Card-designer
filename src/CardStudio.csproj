@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>CardStudio</AssemblyName>
+    <RootNamespace>CardStudio</RootNamespace>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <ApplicationIcon Condition="Exists('Assets\CardStudio.ico')">Assets\CardStudio.ico</ApplicationIcon>
+    <Product>Card Studio</Product>
+    <AssemblyTitle>Card Studio</AssemblyTitle>
+    <Description>Card Studio - design ID cards and print them one at a time or as a numbered run</Description>
+    <Version>2.0.0</Version>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Same as TeamWork: no unpacking of a compressed exe at every start, and code compiled ahead of time. -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <DebugType>embedded</DebugType>
+    <NoWarn>CA1416;WFO1000;CS0028</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\CardStudio.ico" LogicalName="CardStudio.ico" Condition="Exists('Assets\CardStudio.ico')" />
+    <EmbeddedResource Include="..\fonts\*.ttf" LogicalName="fonts.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\templates\jumper-tag-front.png" LogicalName="templates.jumper-tag-front.png" />
+    <EmbeddedResource Include="..\templates\jumper-tag-back.png" LogicalName="templates.jumper-tag-back.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+</Project>

@@ -2,132 +2,111 @@
 
 Card Studio is a portable Windows app for designing and printing cards. Design both sides of a card, then print one card or a run of cards numbered in sequence (JTG001, JTG002, JTG003 …) through the printer driver installed on your computer. It works offline and needs no account, installation or administrator rights.
 
+Version 2 is a native Windows app (C# .NET 8, WinForms) packed into one self-contained file, `CardStudio.exe`. It needs nothing else installed: no .NET, no browser engine, no helper programs.
+
 ## Run Card Studio
 
-Use either download:
+Copy `CardStudio.exe` anywhere you can write to (Desktop, Documents, a USB stick) and double-click it.
 
-- **Single file:** copy `CardStudio-Portable-<version>.exe` anywhere you can write to (Desktop, Documents, a USB stick) and double-click it. It starts a few seconds more slowly because it unpacks itself each time.
-- **Folder version (faster start):** extract `CardStudio-<version>-win-x64.zip` to a folder and run `Card Studio.exe` inside it.
+Your designs, settings and templates are saved in a `Card Studio Data` folder next to the exe, so they move with it. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
 
-Your designs, settings and template folder choice are saved in a `Card Studio Data` folder next to the app, so they move with it. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
+Project files (`.json`) and template files (`.cardtemplate.json`) are the same format as the earlier web/Electron version, so designs move both ways. To bring a design over from the earlier version, use **Save project** there and **Open** here.
 
 The app isn't code-signed, so the first time you run it, Windows SmartScreen may show "Windows protected your PC". Choose **More info → Run anyway**.
 
 ## Build on Windows
 
-Building turns the source files into the portable app. You only need the tools below on the computer that builds the app; the computers that run it need nothing except the card printer's driver.
+| Requirement | Notes |
+| --- | --- |
+| Windows 10 or 11, 64-bit | |
+| .NET SDK 8 or newer | Any SDK from 8 up builds the `net8.0-windows` target (`C:\Program Files\dotnet\dotnet.exe`). |
+| Internet connection | First build only, to download the QRCoder package and the .NET runtime packs (skipped if they are already in the NuGet cache). |
 
-### What you need
-
-| Requirement | Version | Notes |
-| --- | --- | --- |
-| Windows | 10 or 11, 64-bit | The build compiles a small Windows print helper, so it must run on Windows. |
-| [Node.js](https://nodejs.org) | 22.12 or newer (the current LTS is recommended) | Includes npm. Install it with the default options. |
-| .NET Framework 4.x | Built into Windows 10 and 11 | Provides the C# compiler (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) used to build `CardPrint.exe`. Nothing to install. |
-| Internet connection | First build only | `npm install` downloads Electron and electron-builder (about 450 MB) into `node_modules`. |
-| Git | Optional | Only needed to clone the repository; you can also download it as a ZIP from GitHub. |
-
-No administrator rights are needed to build.
-
-### Steps
-
-1. **Install Node.js** from [nodejs.org](https://nodejs.org) (LTS). Open a new **Command Prompt** and check it works:
-
-   ```
-   node -v
-   npm -v
-   ```
-
-   `node -v` must show `v22.12.0` or later.
-
-2. **Get the source code**, either with Git:
-
-   ```
-   git clone https://github.com/taufiksarif/Card-designer.git
-   cd Card-designer
-   ```
-
-   or by downloading the ZIP from GitHub, extracting it, and opening a Command Prompt in the extracted folder.
-
-3. **Install the build tools** (once, or after `package.json` changes):
-
-   ```
-   npm install
-   ```
-
-4. **Build the app:**
-
-   ```
-   npm run dist
-   ```
-
-   This compiles the print helper (`electron/CardPrint.cs` → `electron/bin/CardPrint.exe`) and then packages the app. It takes a minute or two.
-
-5. **Collect the result** from the `dist` folder:
-
-   - `CardStudio-Portable-<version>.exe`: the single-file portable app.
-   - `CardStudio-<version>-win-x64.zip`: the folder version.
-   - `win-unpacked\`: the unpacked app, handy for testing (`win-unpacked\Card Studio.exe`).
-
-To try changes without packaging, run `npm start`, which opens the app straight from the source files.
-
-### Built-in templates
-
-The built-in templates live in `templates.js`, which embeds the background pictures from the `templates` folder. After changing those pictures or `templates/build.cjs`, regenerate it before building:
+Build and try it:
 
 ```
-node templates/build.cjs
+dotnet build src -c Debug
+src\bin\Debug\net8.0-windows\win-x64\CardStudio.exe
 ```
 
-### Troubleshooting
+Publish the single file:
 
-- **"running scripts is disabled on this system" in PowerShell**: PowerShell blocks `npm.ps1`. Use **Command Prompt** instead, or run `npm.cmd install` and `npm.cmd run dist`.
-- **`csc.exe` is not recognized / cannot be found**: the .NET Framework 4 compiler is missing. It comes with Windows 10 and 11; if it is gone, install the [.NET Framework 4.8 runtime](https://dotnet.microsoft.com/download/dotnet-framework/net48) and check that `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` exists.
-- **Build fails with "The process cannot access the file"**: close Card Studio if it is running from `dist\win-unpacked`, then build again. Your designs in `dist\win-unpacked\Card Studio Data` are deleted when `dist` is rebuilt, so copy that folder somewhere safe first and put it back afterwards.
-- **`npm install` fails behind a proxy**: set the proxy for npm (`npm config set proxy http://host:port` and `npm config set https-proxy http://host:port`) and try again.
+```
+dotnet publish src -c Release -o dist
+```
+
+This writes `dist\CardStudio.exe` (about 170 MB: uncompressed and compiled ahead of time for a fast start, the same settings as TeamWork). Close Card Studio before publishing. Publishing leaves `dist\Card Studio Data` alone.
+
+### Tests
+
+The exe has non-interactive test modes. Run them with a scratch folder, never your real data folder:
+
+- `CardStudio.exe --selftest <scratch dir>`: file format (including the web version's template), card numbering, QR and barcode encoding, rendering, storage, print checks, and a real 4-page print to PDF when Microsoft Print to PDF is installed. Writes `selftest.log`.
+- `CardStudio.exe --interact <scratch dir>`: drives the real window with mouse and key messages: select, drag, resize, rotate, undo/redo, typing, Delete, arrow keys, autosave. Writes `interact.log`.
+- `CardStudio.exe --shots <out dir>`: renders the main window (light, dark, Sunrise, Sunset, empty), the print dialog and the template window to PNG at 1366 × 728. With `CARDSTUDIO_SCALE=1.5` set, `--shots` and `--interact` run as on a 150 % display.
+- `CardStudio.exe --render <project.json> <out dir>`: draws both sides of a project at 300 DPI.
+- `CardStudio.exe --make-icon <out.ico>`: redraws `src/Assets/CardStudio.ico` (sizes 16 to 256 px, each drawn on its own). The icon is drawn as vectors in `src/UI/AppIcon.cs`: the ID card artwork on its own, a rounded rectangle with nothing behind it.
+- `CardStudio.exe --icon-png <out.png> <size>`: the icon as a PNG at any size (`src/Assets/CardStudio-1024.png` is the 1024 px master).
 
 ## Design a card
 
-1. Choose a preset under **Card setup → Card size**, or enter custom width and height in millimeters. Use **Landscape** or **Portrait** to swap the orientation.
-2. Switch between **Front** and **Back** to design each side independently.
-3. Use **Add to card** to add text, images, QR codes, card numbers, barcodes, or shapes. Select an item to edit its content and properties. Drag it on the canvas to position it.
-4. For text, set the font, size, color, bold, italic, underline, strikethrough, and alignment. Use the arrange controls for shape fill, alignment, rotation, size, and position. Lock an element to prevent moving or resizing it while keeping its content editable.
-5. Use **Background** to choose an image or a solid color. With an image, select **Fill card** to cover the card and crop overflow, or **Fit image** to show the whole image. The image keeps its proportions, and the original uploaded image data is retained for print output.
-6. Use the zoom slider to change the on-screen preview size. It does not change the physical card dimensions.
+1. Choose a preset under **Card setup → Card size**, or enter a custom width and height in millimetres. Use **Landscape** or **Portrait** to swap the orientation.
+2. Switch between **Front** and **Back** to design each side.
+3. Use **Add** to add text, pictures, QR codes, card numbers (**No.**), barcodes or shapes. Select an item to change it in **Properties** on the right.
+4. On the card: drag to move (hold Shift to keep to one direction; the centre snaps to the card's centre lines), drag the square handles to resize (Shift on a corner keeps the proportions), and drag the round handle to rotate (Shift snaps to 15°). Arrow keys nudge (Shift: 10 steps), Delete removes, Ctrl+D duplicates, Escape deselects. Double-click a text item to edit its text.
+5. For text, set the font, size, colour, bold, italic, underline, strikethrough and alignment. **Size & position** sets width, height, left and top in millimetres, the angle and the opacity; **Align to card** places the item at an edge or the centre.
+6. **Lock** keeps an item from moving or resizing; its content can still be changed. The **Layers** list shows every item, top first; click the padlock to lock or unlock, and use ▲ ▼ to bring an item forward or send it back.
+7. Under **Background**, pick a colour or a picture for the current side. With a picture, choose **Fill card** (cover, crop the edges) or **Fit image** (show all).
 
-To replace a placed image while keeping its size and position, select the image and choose **Replace image** in its properties.
+The look is the same "glass" style as TeamWork: frosted panels over a soft colour backdrop. **Theme** in the top bar picks **Same as Windows**, **Light**, **Dark**, or the gradient themes **Sunrise** (light) and **Sunset** (dark).
 
-## Save and reuse templates
+Ctrl+Z undoes and Ctrl+Y (or Ctrl+Shift+Z) redoes, back through the whole session, including **New**, **Open** and loading a template.
 
-Choose **Save as template**, enter a template name, then choose a folder when the app asks. The template includes card dimensions, backgrounds, and both sides of the layout. Load templates later from the same folder in the template window. The template window also lists **built-in templates**, such as **Jumper Tag** (a CR80 jumper tag with a purple-to-orange side bar, a title, contact text and a serial number on the front and the jumper safety rules on the back). Their 1011 × 638 px background pictures are in `templates/`; after changing them, run `node templates/build.cjs` to update `templates.js`. If direct folder access is unavailable, the app downloads a `.cardtemplate.json` file that you can keep and open on another computer.
+Pictures can be PNG, JPEG, BMP, GIF or TIFF. Photos taken sideways are turned upright. The original picture is kept for printing.
+
+## Templates
+
+Choose **Templates** to load a built-in template, such as **Jumper Tag** (a CR80 jumper tag with a purple-to-orange side bar, title, contact text and serial number on the front, and the jumper safety rules on the back), or to save the current design as a template. Saved templates go into `Card Studio Data\Templates` unless you choose another folder (for example a shared folder). The Jumper Tag's 1011 × 638 px background pictures are `templates/jumper-tag-front.png` and `-back.png`, embedded in the exe; its layout is in `src/Model/Templates.cs`.
 
 ## Print cards
 
 Choose **Print cards** in the top bar (or the shortcut at the bottom right). The print dialog has four settings:
 
-- **Card number**: the number for the first card, for example `JTG001`. The last group of digits counts up and keeps its leading zeros: `JTG001`, `JTG002`, `JTG003` … `JTG999`, `JTG1000`. Letters or symbols after the digits stay as they are (`JTG001-X`, `JTG002-X`). The number can include `{{Year}}`, `{{YY}}`, `{{Month}}` or `{{Day}}`, so `JTG{{YY}}-001` prints as `JTG26-001`.
-- **Quantity**: 1 card by default. Enter more to print a run of cards numbered in sequence (up to 500 at a time).
+- **Card number**: the number for the first card, for example `JTG001`. The last group of digits counts up and keeps its leading zeros: `JTG001`, `JTG002` … `JTG999`, `JTG1000`. Letters or symbols after the digits stay as they are (`JTG001-X`, `JTG002-X`). The number can include `{{Year}}`, `{{YY}}`, `{{Month}}` or `{{Day}}`, so `JTG{{YY}}-001` prints as `JTG26-001`.
+- **Quantity**: 1 card by default, up to 500 numbered in sequence.
 - **Sides**: **Front only**, or **Front and back**.
-- **Colour**: **Vivid** (default) strengthens colours and slightly deepens mid-tones, because dye-sublimation card printers print paler than a screen shows. **Extra vivid** does more of both, for printers or ribbons that still print pale. Both keep each colour's hue, and both ask the printer driver to colour-match with its saturation ("business graphics") setting instead of its paler photographic one. **As designed** prints the colours unchanged with the driver's own setting. Near-black text and codes are always printed as pure black, which card printer drivers can print with the sharp black (K) ribbon panel.
+- **Colour**: **Vivid** (default) strengthens colours and slightly deepens mid-tones, because dye-sublimation card printers print paler than a screen shows. **Extra vivid** does more of both. Both keep each colour's hue and ask the printer driver to colour-match with its saturation ("business graphics") setting. **As designed** prints the colours unchanged with the driver's own setting. Near-black text and codes always print as pure black, which card printers can print with the sharp black (K) ribbon panel.
 
-The dialog previews the first card (and the last one, for a run) with its number, and checks the design before you print: blank sides, content outside the card edge, barcodes that can't be encoded, and placeholders that won't be filled in.
+The dialog shows the first card (and the last one, for a run) exactly as it will print, and checks the design first: blank sides, content outside the card edge, pictures that can't be read, barcodes that can't be encoded, QR codes with too much content, and placeholders that won't be filled in.
 
-After the print dialog closes, Card Studio asks whether the cards printed correctly. Choose **OK** and the card number moves on to the next one (after printing `JTG001` to `JTG005`, the next number is `JTG006`). Choose **Cancel** to keep the same number, so you can print those cards again. The next number is remembered, so the sequence continues the next time you open the app. To reprint a damaged card, type its number into **Card number** and print 1 card.
+After printing, Card Studio asks whether the cards printed correctly. Choose **Yes** and the card number moves on (after `JTG001` to `JTG005`, the next number is `JTG006`); choose **No** to keep the same number so you can print those cards again. The next number is remembered between sessions. To reprint a damaged card, type its number and print 1 card.
 
-To put the card number on a card, add a **No.** element, use `{{CardNo}}` in a text or QR element, or add a **Barcode** (a Code 128 barcode of `{{CardNo}}` by default). Designs without a card number print the same card each time, and the number is left unchanged. Text elements can also use `{{Year}}`, `{{YY}}`, `{{Month}}`, `{{Day}}` and `{{Today}}`, which are filled in with the date of printing.
+To put the card number on a card, add a **No.** item, use `{{CardNo}}` in a text, QR or barcode item, or add a **Barcode** (a Code 128 barcode of `{{CardNo}}` by default). Text can also use `{{Year}}`, `{{YY}}`, `{{Month}}`, `{{Day}}` and `{{Today}}`, filled in with the date of printing. Placeholder names ignore case and punctuation: `{{Card No}}` and `{{card_no}}` work too.
 
-## Printing
+### Printer on this computer
 
-Card Studio draws each card side as a finished 300 DPI lossless picture and prints one page per side, in order: front, back, front, back … It prints these pictures through standard Windows printing (the bundled CardPrint.exe helper), which card printer drivers handle reliably.
+Printing works like TeamWork's job tags. In **Print cards → Printer on this computer**, choose the card printer once; from then on cards go straight to it, without the Windows print dialog and without a "printing page 1" window. Each computer keeps its own choice (the data folder can travel on a USB stick), so the same copy of the app can print to a different printer on each computer. Leave it on **Ask each time** to choose in the Windows print dialog instead.
 
-In the print dialog, choose your card printer. For **Front and back**, turn on two-sided printing in the printer's **Preferences** (card printers such as the Heidi CP55 set this in their own driver settings, not in the Windows dialog); otherwise each side prints on a separate card. Ribbon, colour and quality options are also in the printer's Preferences. Each computer needs the printer's driver installed once.
+- **Preferences…** opens the printer driver's own settings (two-sided printing, ribbon, colour …) and keeps them for this computer, so every job uses them. For **Front and back**, turn on two-sided printing there (card printers such as the Heidi CP55 set this in their own driver settings); otherwise each side prints on a separate card. The window shows whether the saved preferences are two-sided.
+- **Position (mm)** moves the printed card right and down (minus: left and up) in 0.5 mm steps, for printers that print slightly off-centre. Check it with **Print alignment test**, which prints a front and a back page with corner and centre targets in different colours.
+- The printer's paper size is matched to the card: the printer's own card size (e.g. CR80, listed upright and turned for a landscape card), or a custom size when the printer doesn't list one.
+- If the chosen printer is not installed (another computer, or it was removed), Card Studio says so and nothing prints.
 
-The app lays out each card at the selected dimensions. Final color, resolution, card feeding, duplex alignment, and print quality depend on the printer driver and printer settings.
+### How printing works
+
+Card Studio draws each side on white at the printer's own resolution while printing, one page per side, in order: front, back, front, back … through standard Windows (GDI) printing, which card printer drivers handle reliably. Every picture dot lands on one printer dot, and QR and barcode modules are whole printer dots, so codes stay sharp and scan. Pages are drawn one at a time, so long runs don't fill memory. The editor, the print preview and the printer all use the same drawing code, so what you see is what prints.
+
+## Source layout
+
+- `src/` — the native app (`CardStudio.csproj`).
+  - `Model/` — the design (`Project.cs`, the file format), card numbers and placeholders (`Numbering.cs`), the data folder and settings (`Storage.cs`), templates (`Templates.cs`).
+  - `Render/` — card drawing for screen and print (`CardRenderer.cs`), fonts (`Fonts.cs`, DM Sans and Manrope embedded), pictures (`Images.cs`), QR and Code 128 (`Codes.cs`), printing (`CardPrinter.cs`).
+  - `UI/` — the main window (`MainForm.cs`), the card canvas (`CardCanvas.cs`), the print, template and about windows, and the theme and controls (`Theme.cs`).
+  - `SelfTest.cs` — the test modes.
+- `fonts/`, `templates/` — font files and template pictures, embedded into the exe.
+- The earlier web/Electron version (`index.html`, `app.js`, `*.css`, `qrcode.js`, `templates.js`, `electron/`, `package.json`) is still in the repository for reference.
 
 ## Notes
 
-- Layouts and uploaded images are saved in the app's data folder unless you export the project or template. They are not uploaded to a server.
-- QR generation is bundled in `qrcode.js`, and DM Sans and Manrope font files are included in `fonts/`, so these features work offline.
-- The bundled QR generator is MIT licensed. Font license texts are included in `fonts/DM-Sans-OFL.txt` and `fonts/Manrope-OFL.txt`.
-- Before printing, use **Print alignment test** in the print dialog to check card size, margins, duplex orientation, and front/back registration. The center targets use different colors on the two sides.
-- Large images use downscaled canvas previews while the original image is kept for print output. The app warns when storage is running low; export a project backup regularly.
+- Designs are kept on this computer only. They are not uploaded anywhere.
+- QR codes use [QRCoder](https://github.com/codebude/QRCoder) (MIT). Font licences: `fonts/DM-Sans-OFL.txt` and `fonts/Manrope-OFL.txt`.

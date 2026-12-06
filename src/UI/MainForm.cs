@@ -1,0 +1,1252 @@
+using System.Globalization;
+using CardStudio.Model;
+using CardStudio.Render;
+
+namespace CardStudio.UI;
+
+/// <summary>Undo history: whole-design snapshots. Elements share their strings, so images are never copied.</summary>
+sealed class History
+{
+    readonly List<Project> undo = new(), redo = new();
+    Project snapshot;
+    DateTime last;
+    string lastKey;
+
+    public bool CanUndo => undo.Count > 0;
+    public bool CanRedo => redo.Count > 0;
+    public void Reset(Project p) { undo.Clear(); redo.Clear(); snapshot = p.Clone(); lastKey = null; }
+
+    /// <summary>Records a change that was just made. Changes with the same key within a second (typing, nudging)
+    /// become one step.</summary>
+    public void Commit(Project current, string key)
+    {
+        var now = DateTime.UtcNow;
+        bool merge = key != null && key == lastKey && (now - last).TotalMilliseconds < 1000;
+        if (!merge) { undo.Add(snapshot); if (undo.Count > 200) undo.RemoveAt(0); }
+        snapshot = current.Clone();
+        redo.Clear();
+        last = now; lastKey = key;
+    }
+
+    public Project Undo(Project current) => Step(undo, redo, current);
+    public Project Redo(Project current) => Step(redo, undo, current);
+    Project Step(List<Project> from, List<Project> to, Project current)
+    {
+        if (from.Count == 0) return null;
+        to.Add(current.Clone());
+        snapshot = from[^1];
+        from.RemoveAt(from.Count - 1);
+        lastKey = null;
+        return snapshot.Clone();
+    }
+
+    public IEnumerable<string> ImagesInUse() =>
+        undo.Concat(redo).Append(snapshot).Where(p => p != null).SelectMany(ProjectImages);
+    public static IEnumerable<string> ProjectImages(Project p) =>
+        p.Elements.SelectMany(l => l).Select(e => e.Src).Concat(new[] { p.BackgroundImage(0), p.BackgroundImage(1) });
+}
+
+public class MainForm : GlassForm
+{
+    Project project = new();
+    readonly Settings settings;
+    readonly History history = new();
+    int side;
+    bool syncing;
+    readonly System.Windows.Forms.Timer saveTimer = new() { Interval = 400 };
+
+    // top bar
+    TextBox projectName;
+    Caption saveState;
+    FlatButton undoButton, redoButton, themeButton;
+    // left
+    ComboBox presetBox, fitBox;
+    NumericUpDown cardWidth, cardHeight;
+    Caption presetNote, layerCount;
+    Segmented orientation;
+    ColorWell backgroundColor;
+    FlatButton removeBackground;
+    ListBox layers;
+    Caption storageNote;
+    // centre
+    Segmented faces;
+    CardCanvas canvas;
+    GlassSlider zoomBar;
+    Caption zoomLabel, dimensionLabel;
+    // right
+    GlassScroll propsScroll;
+    Panel propsContent;
+    FlatButton lockButton, deleteButton, duplicateButton;
+    Caption propsTitle;
+
+    public MainForm(Settings settings)
+    {
+        this.settings = settings;
+        Text = "Card Studio";
+        Font = Theme.UiFont;
+        try { Icon = new Icon(System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("CardStudio.ico")); } catch { }
+        StartPosition = FormStartPosition.CenterScreen;
+        var area = Screen.PrimaryScreen.WorkingArea;
+        Size = new Size(Math.Min(1440, area.Width), Math.Min(900, area.Height));
+        MinimumSize = new Size(Math.Min(Dpi.S(1000), area.Width), Math.Min(Dpi.S(640), area.Height));
+        if (area.Width <= 1440 || area.Height <= 900) WindowState = FormWindowState.Maximized;
+        KeyPreview = true;
+        BuildLayout();
+        // laid out in 100 % pixels: now scaled once for the screen (fonts are in points and already scale)
+        foreach (Control c in Controls) Dpi.Scale(c);
+        saveTimer.Tick += (s, e) => SaveInBackground();
+        Action onTheme = () => { canvas.Invalidate(); RebuildProperties(true); };
+        Theme.Changed += onTheme;
+        FormClosed += (s, e) => { Theme.Changed -= onTheme; tips.Dispose(); lockTip.Dispose(); };
+        Theme.Apply(this);
+    }
+
+    // ── Start-up ──
+
+    public void LoadStartDesign()
+    {
+        var p = Storage.LoadCurrent(out var recovery, out int skipped);
+        project = p ?? new Project();
+        history.Reset(project);
+        side = 0;
+        canvas.Project = project;
+        RefreshAll();
+        zoomBar.Value = Math.Clamp(settings.Zoom / 5 * 5, zoomBar.Minimum, zoomBar.Maximum);
+        SetZoom(zoomBar.Value);
+        if (recovery != null)
+            ShowStorageNote($"The last design could not be opened, so a blank card was started. It was kept as {Path.GetFileName(recovery)} in the data folder.");
+        else if (skipped > 0)
+            ShowStorageNote($"{skipped} item{(skipped == 1 ? "" : "s")} of the last design could not be read and {(skipped == 1 ? "was" : "were")} left out.");
+    }
+
+    // ── Layout: TeamWork's glass look — cards of frosted glass on a softly blurred colour backdrop ──
+
+    void BuildLayout()
+    {
+        SuspendLayout();
+        var backdrop = new BackdropPanel { Dock = DockStyle.Fill, Padding = new Padding(10, 8, 10, 6) };
+        var top = BuildTopBar();
+        var left = BuildLeftPanel();
+        var right = BuildRightPanel();
+        var centre = BuildCentre();
+        backdrop.Controls.Add(centre);
+        backdrop.Controls.Add(right);
+        backdrop.Controls.Add(left);
+        backdrop.Controls.Add(top);
+        Controls.Add(backdrop);
+        ResumeLayout();
+    }
+
+    static Caption Eyebrow(string text) => new(text, Theme.Eyebrow, Caption.Kind.Muted);
+
+    Control BuildTopBar()
+    {
+        var bar = new GlassCard { Dock = DockStyle.Top, Height = 66, Strong = true, Radius = 18, Padding = new Padding(0) };
+        var brand = new BrandMark { Location = new Point(16, 11) };
+        bar.Controls.Add(brand);
+        projectName = new TextBox { Location = new Point(226, 18), Width = 230, Font = new Font("Segoe UI Semibold", 11f * Dpi.Boost), BorderStyle = BorderStyle.FixedSingle, MaxLength = 120 };
+        projectName.TextChanged += (s, e) =>
+        {
+            if (syncing) return;
+            Edit("name", () => project.Name = string.IsNullOrWhiteSpace(projectName.Text) ? "Untitled card" : projectName.Text.Trim(), keepName: true);
+        };
+        bar.Controls.Add(projectName);
+        saveState = new Caption("Saved", Theme.Small, Caption.Kind.Muted) { Location = new Point(464, 24) };
+        bar.Controls.Add(saveState);
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, AutoSize = true, Padding = new Padding(0, 14, 14, 0), BackColor = Color.Transparent };
+        FlatButton Btn(string text, string tip, EventHandler click, bool primary = false, string icon = null, bool quiet = false)
+        {
+            var b = new FlatButton(text, icon) { Primary = primary, Quiet = quiet, Margin = new Padding(5, 0, 0, 0), Height = 34 };
+            if (icon != null) b.IconFont = text == "" ? UndoFont : SmallIcon;
+            b.FitWidth(icon != null && text != "" ? 30 : 28);
+            if (text == "") b.Width = 36;
+            b.Click += click;
+            tips.SetToolTip(b, tip);
+            actions.Controls.Add(b);
+            return b;
+        }
+        Btn("Print cards", "Print one card or a numbered run (Ctrl+P)", (s, e) => OpenPrint(), primary: true, icon: "▣");
+        Btn("Templates", "Load a built-in template, or save this design as one", (s, e) => OpenTemplates());
+        Btn("Save project", "Save the design to a file (Ctrl+S)", (s, e) => SaveProjectAs());
+        Btn("Open", "Open a project file (Ctrl+O)", (s, e) => OpenProject());
+        Btn("New", "Start a new card design", (s, e) => NewProject());
+        actions.Controls.Add(new Panel { Width = 8, Height = 10, BackColor = Color.Transparent });
+        Btn("About", "About Card Studio", (s, e) => AboutForm.ShowAbout(this), quiet: true);
+        themeButton = Btn("◐ Theme", "Light, dark, or the Sunrise and Sunset gradients", (s, e) => ShowThemeMenu(), quiet: true);
+        redoButton = Btn("", "Redo (Ctrl+Y)", (s, e) => Redo(), icon: "↷", quiet: true);
+        undoButton = Btn("", "Undo (Ctrl+Z)", (s, e) => Undo(), icon: "↶", quiet: true);
+        bar.Controls.Add(actions);
+        return bar;
+    }
+
+    Control BuildLeftPanel()
+    {
+        var panel = new GlassCard { Dock = DockStyle.Left, Width = 250, Strong = true, Radius = 18, Padding = new Padding(0) };
+        int x = 20, w = 204, y = 18;
+        panel.Controls.Add(Eyebrow("YOUR PROJECT").At(x, y));
+        panel.Controls.Add(new Caption("Card setup", Theme.Heading).At(x - 1, y + 13));
+        y += 52;
+        panel.Controls.Add(new Caption("Card size", Theme.Bold).At(x, y)); y += 22;
+        presetBox = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(x, y), Width = w };
+        presetBox.Items.Add("Custom size");
+        foreach (var p in Card.Presets) presetBox.Items.Add($"{p.Name} · {p.W:0.#} × {p.H:0.#} mm");
+        presetBox.SelectedIndexChanged += (s, e) =>
+        {
+            if (syncing || presetBox.SelectedIndex <= 0) return;
+            var p = Card.Presets[presetBox.SelectedIndex - 1];
+            bool landscape = project.Width >= project.Height;
+            ResizeCard(landscape ? p.W : p.H, landscape ? p.H : p.W);
+        };
+        panel.Controls.Add(presetBox); y += 32;
+        panel.Controls.Add(new Caption("Width (mm)", Theme.Small, Caption.Kind.Muted).At(x, y));
+        panel.Controls.Add(new Caption("Height (mm)", Theme.Small, Caption.Kind.Muted).At(x + 106, y)); y += 16;
+        cardWidth = MmBox(x, y, 98); cardHeight = MmBox(x + 106, y, 98);
+        cardWidth.ValueChanged += (s, e) => { if (!syncing) ResizeCard((double)cardWidth.Value, project.Height); };
+        cardHeight.ValueChanged += (s, e) => { if (!syncing) ResizeCard(project.Width, (double)cardHeight.Value); };
+        panel.Controls.Add(cardWidth); panel.Controls.Add(cardHeight); y += 30;
+        presetNote = new Caption("✓ CR80 · Standard ID card", Theme.Small, Caption.Kind.Accent).At(x, y); panel.Controls.Add(presetNote); y += 22;
+        orientation = new Segmented("Landscape", "Portrait") { Location = new Point(x - 1, y) };
+        foreach (var b in orientation.Buttons) b.Width = 100;
+        orientation.Picked += i =>
+        {
+            bool landscape = project.Width >= project.Height;
+            if ((i == 0) != landscape) ResizeCard(project.Height, project.Width, keepSize: true);
+        };
+        panel.Controls.Add(orientation); y += 46;
+
+        panel.Controls.Add(new Caption("Background", Theme.Bold).At(x, y)); y += 22;
+        backgroundColor = new ColorWell { Location = new Point(x - 1, y), Size = new Size(48, 32) };
+        tips.SetToolTip(backgroundColor, "Background colour");
+        backgroundColor.ColorPicked += c => Edit("background", () => project.Background[side] = Colors.Hex(c), rebuild: true);
+        panel.Controls.Add(backgroundColor);
+        var image = new FlatButton("Image…") { Quiet = false, Location = new Point(x + 52, y), Size = new Size(74, 32) };
+        image.Click += (s, e) => ChooseBackgroundImage();
+        panel.Controls.Add(image);
+        removeBackground = new FlatButton("Remove") { Quiet = false, Location = new Point(x + 130, y), Size = new Size(74, 32) };
+        removeBackground.Click += (s, e) => Edit("background", () => project.Background[side] = Colors.Hex(backgroundColor.Value), rebuild: true);
+        panel.Controls.Add(removeBackground); y += 38;
+        fitBox = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(x, y), Width = w };
+        fitBox.Items.AddRange(new object[] { "Fill card · crop edges", "Fit image · show all" });
+        fitBox.SelectedIndexChanged += (s, e) => { if (!syncing) Edit("fit", () => project.BackgroundFit[side] = fitBox.SelectedIndex == 1 ? "contain" : "cover"); };
+        panel.Controls.Add(fitBox); y += 38;
+
+        var layerHead = new Panel { Location = new Point(x, y), Size = new Size(w, 30), BackColor = Color.Transparent };
+        layerHead.Controls.Add(new Caption("Layers", Theme.Bold).At(0, 6));
+        layerCount = new Caption("0", Theme.Small, Caption.Kind.Muted).At(50, 8);
+        layerHead.Controls.Add(layerCount);
+        var down = new FlatButton("", "▼") { Size = new Size(30, 28), Location = new Point(w - 30, 0), IconFont = new Font("Segoe UI Symbol", 8f * Dpi.Boost), Quiet = false };
+        var up = new FlatButton("", "▲") { Size = new Size(30, 28), Location = new Point(w - 64, 0), IconFont = new Font("Segoe UI Symbol", 8f * Dpi.Boost), Quiet = false };
+        tips.SetToolTip(up, "Bring forward"); tips.SetToolTip(down, "Send backward");
+        up.Click += (s, e) => MoveLayer(+1); down.Click += (s, e) => MoveLayer(-1);
+        layerHead.Controls.Add(up); layerHead.Controls.Add(down);
+        panel.Controls.Add(layerHead); y += 34;
+
+        // the list sits on a solid rounded card, as TeamWork's lists do
+        var layerCard = new SurfaceCard { Location = new Point(x - 10, y), Size = new Size(w + 20, 200), Shadow = false, Radius = 12, Padding = new Padding(7, 6, 8, 12) };
+        layers = new LayerList { Dock = DockStyle.Fill };
+        layers.SelectedIndexChanged += (s, e) =>
+        {
+            if (syncing || layers.SelectedItem is not Element el) return;
+            canvas.Selected = el;
+        };
+        ((LayerList)layers).LockClicked += el => Edit("lock", () => el.Locked = !el.Locked, rebuild: true);
+        layerCard.Controls.Add(layers);
+        panel.Controls.Add(layerCard);
+        panel.Resize += (s, e) => layerCard.Height = Math.Max(70, panel.ClientSize.Height - layerCard.Top - Dpi.S(40) - (storageNote.Visible ? storageNote.Height + Dpi.S(4) : 0));
+
+        storageNote = new Caption("", Theme.Small, Caption.Kind.Danger) { AutoSize = false, Size = new Size(w, 0), Visible = false };
+        panel.Controls.Add(storageNote);
+        var footer = new Caption("●  Autosaved", Theme.Small, Caption.Kind.Muted);
+        panel.Controls.Add(footer);
+        panel.Resize += (s, e) =>
+        {
+            footer.Location = new Point(Dpi.S(x), panel.ClientSize.Height - Dpi.S(32));
+            storageNote.Location = new Point(Dpi.S(x), panel.ClientSize.Height - Dpi.S(32) - storageNote.Height - Dpi.S(4));
+        };
+        return panel;
+    }
+
+    static NumericUpDown MmBox(int x, int y, int w) => new NumBox()
+    {
+        Location = new Point(x, y), Width = w, DecimalPlaces = 1, Increment = 0.1m, Minimum = (decimal)Card.MinMm, Maximum = (decimal)Card.MaxMm, BorderStyle = BorderStyle.FixedSingle,
+    };
+
+    Control BuildRightPanel()
+    {
+        var panel = new GlassCard { Dock = DockStyle.Right, Width = 300, Strong = true, Radius = 18, Padding = new Padding(0) };
+        panel.Controls.Add(Eyebrow("CUSTOMIZE").At(20, 18));
+        propsTitle = new Caption("Properties", Theme.Heading).At(19, 31);
+        panel.Controls.Add(propsTitle);
+        deleteButton = new FlatButton("", "⌫") { Size = new Size(34, 32), Location = new Point(250, 24), Danger = true, Quiet = false, IconFont = new Font("Segoe UI Symbol", 11f * Dpi.Boost) };
+        lockButton = new FlatButton("", "🔓") { Size = new Size(34, 32), Location = new Point(212, 24), Quiet = false, IconFont = new Font("Segoe UI Emoji", 10f * Dpi.Boost) };
+        duplicateButton = new FlatButton("", "⧉") { Size = new Size(34, 32), Location = new Point(174, 24), Quiet = false, IconFont = new Font("Segoe UI Symbol", 11f * Dpi.Boost) };
+        tips.SetToolTip(deleteButton, "Delete (Delete key)");
+        tips.SetToolTip(duplicateButton, "Duplicate (Ctrl+D)");
+        deleteButton.Click += (s, e) => DeleteSelected();
+        lockButton.Click += (s, e) => { var el = canvas.Selected; if (el != null) Edit("lock", () => el.Locked = !el.Locked, rebuild: true); };
+        duplicateButton.Click += (s, e) => DuplicateSelected();
+        panel.Controls.AddRange(new Control[] { deleteButton, lockButton, duplicateButton });
+
+        var shortcut = new PrintShortcut { Size = new Size(300, 70) };
+        shortcut.Click += (s, e) => OpenPrint();
+        propsContent = new Panel { BackColor = Color.Transparent, Height = 10 };
+        propsScroll = new GlassScroll(propsContent) { Location = new Point(4, 70), Size = new Size(288, 300) };
+        panel.Controls.Add(propsScroll);
+        panel.Controls.Add(shortcut);
+        panel.Resize += (s, e) =>
+        {
+            shortcut.Location = new Point(0, panel.ClientSize.Height - shortcut.Height - Dpi.S(8));
+            propsScroll.Height = Math.Max(Dpi.S(50), shortcut.Top - propsScroll.Top - Dpi.S(2));
+        };
+        return panel;
+    }
+
+    Control BuildCentre()
+    {
+        var centre = new SidePanel { Dock = DockStyle.Fill };
+        var toolbar = new GlassCard { Dock = DockStyle.Top, Height = 80, Strong = true, Radius = 18, Padding = new Padding(0) };
+        toolbar.Controls.Add(Eyebrow("SIDE").At(18, 10));
+        faces = new Segmented("Front", "Back") { Location = new Point(14, 28) };
+        foreach (var b in faces.Buttons) b.Width = 66;
+        faces.Select(0);
+        faces.Picked += i => SwitchSide(i);
+        toolbar.Controls.Add(faces);
+
+        toolbar.Controls.Add(Eyebrow("ADD").At(176, 10));
+        int ax = 168;
+        FlatButton Add(string text, string icon, string tip, Action click)
+        {
+            var b = new FlatButton(text, icon) { Location = new Point(ax, 24), Size = new Size(62, 48), Quiet = true };
+            tips.SetToolTip(b, tip);
+            b.Click += (s, e) => click();
+            toolbar.Controls.Add(b);
+            ax += 63;
+            return b;
+        }
+        Add("Text", "T", "Add text", () => AddElement("text"));
+        Add("Image", "▧", "Add a picture", () => AddImage());
+        Add("QR", "▦", "Add a QR code", () => AddElement("qr"));
+        Add("No.", "#", "Add the card number", () => AddElement("number"));
+        Add("Barcode", "▥", "Add a Code 128 barcode", () => AddElement("barcode"));
+        var shape = Add("Shape ▾", "◩", "Add a shape", () => { });
+        var shapes = new ContextMenuStrip { ShowImageMargin = false, Font = Theme.UiFont };
+        foreach (var (kind, glyph) in new[] { ("rect", "□"), ("roundRect", "▢"), ("ellipse", "○"), ("triangle", "△"), ("diamond", "◇"), ("pentagon", "⬠"), ("hexagon", "⬡"), ("star", "☆") })
+            shapes.Items.Add($"{glyph}   {Card.ShapeName(kind)}", null, (s, e) => AddElement("shape", kind));
+        shape.Click += (s, e) => { StyleMenu(shapes); shapes.Show(shape, new Point(0, shape.Height)); };
+
+        // Zoom sits in the status bar, so the toolbar keeps room for every Add button on narrow or scaled screens
+        // (a 1920 × 1080 laptop at 150 % is only 1280 pixels wide at 100 %).
+        var status = new GlassCard { Dock = DockStyle.Bottom, Height = 44, Radius = 14, Padding = new Padding(0), Shadow = false };
+        dimensionLabel = new Caption("85.6 × 54 mm", Theme.SmallBold, Caption.Kind.Muted).At(16, 13);
+        status.Controls.Add(dimensionLabel);
+        var hint = new Caption("Click to select · drag to move (Shift: straight) · arrows nudge · Ctrl+D duplicate · Delete removes", Theme.Small, Caption.Kind.Muted);
+        status.Controls.Add(hint);
+        var zoom = new Panel { Size = new Size(212, 36), BackColor = Color.Transparent };
+        var zOut = new FlatButton("−") { Location = new Point(0, 4), Size = new Size(28, 28), Quiet = false };
+        zoomBar = new GlassSlider { Location = new Point(30, 6), Size = new Size(110, 24), Minimum = 50, Maximum = 150, Value = 100, Step = 5 };
+        var zIn = new FlatButton("+") { Location = new Point(142, 4), Size = new Size(28, 28), Quiet = false };
+        zoomLabel = new Caption("100%", Theme.SmallBold).At(174, 10);
+        tips.SetToolTip(zoomBar, "Zoom (the card's size on screen only)");
+        zOut.Click += (s, e) => SetZoom(zoomBar.Value - 10);
+        zIn.Click += (s, e) => SetZoom(zoomBar.Value + 10);
+        zoomBar.ValueChanged += (s, e) => SetZoom(zoomBar.Value);
+        zoom.Controls.AddRange(new Control[] { zOut, zoomBar, zIn, zoomLabel });
+        status.Controls.Add(zoom);
+        status.Resize += (s, e) =>
+        {
+            zoom.Location = new Point(status.Width - zoom.Width - Dpi.S(12), 0);
+            hint.Location = new Point(Math.Max(dimensionLabel.Right + Dpi.S(24), (status.Width - hint.Width) / 2), Dpi.S(13));
+            hint.Visible = hint.Right < zoom.Left - Dpi.S(8);
+        };
+
+        canvas = new CardCanvas { Dock = DockStyle.Fill };
+        canvas.SelectionChanged += () => RebuildProperties();
+        canvas.Edited += key => Edit(key == "nudge" ? "nudge:" + canvas.Selected?.Id : null, () => { }, arrangeOnly: true);
+        canvas.Moving += () => SyncArrange();
+        canvas.AddTextRequested += () => AddElement("text");
+        canvas.DeleteRequested += DeleteSelected;
+        canvas.EditTextRequested += el => FocusTextField();
+
+        centre.Controls.Add(canvas);
+        centre.Controls.Add(status);
+        centre.Controls.Add(toolbar);
+        return centre;
+    }
+
+    /// <summary>A pop-up menu in the theme's colours.</summary>
+    static void StyleMenu(ContextMenuStrip menu)
+    {
+        menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors());
+        menu.BackColor = Theme.Surface; menu.ForeColor = Theme.Text;
+        foreach (ToolStripItem i in menu.Items) { i.ForeColor = Theme.Text; i.BackColor = Theme.Surface; }
+    }
+    sealed class MenuColors : ProfessionalColorTable
+    {
+        public override Color MenuItemSelected => Theme.AccentSoft;
+        public override Color MenuItemBorder => Theme.AccentSoft;
+        public override Color MenuBorder => Theme.Line;
+        public override Color ToolStripDropDownBackground => Theme.Surface;
+        public override Color ImageMarginGradientBegin => Theme.Surface;
+        public override Color ImageMarginGradientMiddle => Theme.Surface;
+        public override Color ImageMarginGradientEnd => Theme.Surface;
+        public override Color CheckBackground => Theme.AccentSoft;
+        public override Color CheckSelectedBackground => Theme.AccentSoft;
+        public override Color CheckPressedBackground => Theme.AccentSoft;
+    }
+
+    /// <summary>The themes, as in TeamWork: Same as Windows, Light, Dark, Sunrise and Sunset.</summary>
+    void ShowThemeMenu()
+    {
+        var menu = new ContextMenuStrip { Font = Theme.UiFont, ShowCheckMargin = true, ShowImageMargin = false };
+        foreach (var mode in new[] { Theme.Mode.System, Theme.Mode.Light, Theme.Mode.Dark, Theme.Mode.Sunrise, Theme.Mode.Sunset })
+        {
+            var item = new ToolStripMenuItem(Theme.ModeName(mode)) { Checked = Theme.Preference == mode };
+            item.Click += (s, e) => SetTheme(mode);
+            menu.Items.Add(item);
+        }
+        StyleMenu(menu);
+        menu.Closed += (s, e) => BeginInvoke(() => menu.Dispose());
+        menu.Show(themeButton, new Point(0, themeButton.Height));
+    }
+
+    void SetTheme(Theme.Mode mode)
+    {
+        Theme.SetPreference(mode);
+        settings.Theme = mode.ToString();
+        settings.Save();
+    }
+
+    // ── Changes ──
+
+    /// <summary>Applies a change to the design, then redraws, records an undo step and autosaves.</summary>
+    void Edit(string key, Action change, bool rebuild = false, bool arrangeOnly = false, bool keepName = false)
+    {
+        change();
+        history.Commit(project, key);
+        canvas.Invalidate();
+        if (rebuild) RefreshAll();
+        else
+        {
+            SyncLayers();
+            if (arrangeOnly) SyncArrange();
+        }
+        if (!keepName) SyncName();
+        SyncHistoryButtons();
+        ScheduleSave();
+    }
+
+    void ScheduleSave()
+    {
+        SetText(saveState, "Saving…");
+        saveTimer.Stop();
+        saveTimer.Start();
+    }
+
+    // Autosave runs on a background thread: a design with large photos is megabytes of text, and writing it on the
+    // UI thread froze the window at every pause. The design is copied first (cheap: pictures are shared strings), so
+    // the copy can be written while editing goes on. Saves run one after another, in order.
+    Task saveChain = Task.CompletedTask;
+    int saveVersion;
+
+    void SaveInBackground()
+    {
+        saveTimer.Stop();
+        var snapshot = project.Clone();
+        int version = ++saveVersion;
+        saveChain = saveChain.ContinueWith(_ =>
+        {
+            Exception error = null;
+            try { Storage.SaveCurrent(snapshot); }
+            catch (Exception ex) { error = ex; }
+            try { if (!IsDisposed && IsHandleCreated) BeginInvoke(() => SaveFinished(version, error)); } catch { }
+        }, TaskScheduler.Default);
+    }
+
+    void SaveFinished(int version, Exception error)
+    {
+        if (error != null) { ShowSaveState(false, error.Message); return; }
+        if (version == saveVersion && !saveTimer.Enabled) ShowSaveState(true, null);   // a newer change isn't saved yet
+    }
+
+    void ShowSaveState(bool ok, string error)
+    {
+        SetText(saveState, ok ? "Saved" : "Not saved");
+        saveState.Role = ok ? Caption.Kind.Muted : Caption.Kind.Danger;
+        saveState.ForeColor = ok ? Theme.Muted : Theme.Danger;
+        if (!ok) ShowStorageNote("The design could not be saved: " + error);
+    }
+
+    /// <summary>Saves now and waits (before printing and when closing). False when it couldn't be saved.</summary>
+    bool SaveNow()
+    {
+        saveTimer.Stop();
+        try { saveChain.Wait(); } catch { }
+        ++saveVersion;
+        try { Storage.SaveCurrent(project); ShowSaveState(true, null); return true; }
+        catch (Exception ex) { ShowSaveState(false, ex.Message); return false; }
+    }
+
+    void ShowStorageNote(string text)
+    {
+        storageNote.Text = text;
+        storageNote.Height = string.IsNullOrEmpty(text) ? 0 : TextRenderer.MeasureText(text, storageNote.Font, new Size(storageNote.Width, 0), TextFormatFlags.WordBreak).Height + 4;
+        storageNote.Visible = !string.IsNullOrEmpty(text);
+        storageNote.Parent?.PerformLayout();
+        var p = storageNote.Parent;
+        if (p != null) storageNote.Location = new Point(Dpi.S(20), p.ClientSize.Height - Dpi.S(32) - storageNote.Height - Dpi.S(4));
+    }
+
+    void ReplaceProject(Project p, string key)
+    {
+        project = p;
+        canvas.Project = project;
+        canvas.Selected = null;
+        side = 0;
+        history.Commit(project, key);
+        RefreshAll();
+        SyncHistoryButtons();
+        ScheduleSave();
+        Images.Prune(History.ProjectImages(project).Concat(history.ImagesInUse()));
+    }
+
+    void Undo() => ApplyHistory(history.Undo(project));
+    void Redo() => ApplyHistory(history.Redo(project));
+    void ApplyHistory(Project p)
+    {
+        if (p == null) return;
+        var id = canvas.Selected?.Id;
+        project = p;
+        canvas.Project = project;
+        canvas.Selected = project.Elements[side].FirstOrDefault(e => e.Id == id);
+        RefreshAll();
+        SyncHistoryButtons();
+        ScheduleSave();
+    }
+
+    void SyncHistoryButtons() { undoButton.Enabled = history.CanUndo; redoButton.Enabled = history.CanRedo; }
+
+    void RefreshAll()
+    {
+        canvas.Side = side;
+        faces.Select(side);
+        SyncName();
+        SyncCardSetup();
+        SyncLayers();
+        RebuildProperties();
+        canvas.Invalidate();
+    }
+
+    void SyncName()
+    {
+        if (projectName.Focused) return;
+        syncing = true;
+        projectName.Text = project.Name;
+        syncing = false;
+    }
+
+    void SyncCardSetup()
+    {
+        syncing = true;
+        cardWidth.Value = (decimal)Math.Round(project.Width, 1);
+        cardHeight.Value = (decimal)Math.Round(project.Height, 1);
+        int match = 0;
+        for (int i = 0; i < Card.Presets.Length; i++)
+        {
+            var p = Card.Presets[i];
+            if (Math.Abs(project.Width - p.W) < .11 && Math.Abs(project.Height - p.H) < .11 || Math.Abs(project.Width - p.H) < .11 && Math.Abs(project.Height - p.W) < .11) { match = i + 1; break; }
+        }
+        presetBox.SelectedIndex = match;
+        presetNote.Text = match == 0 ? "Custom dimensions" : match == 1 ? "✓ CR80 · Standard ID card" : $"✓ {Card.Presets[match - 1].Name} card";
+        orientation.Select(project.Width >= project.Height ? 0 : 1);
+        bool hasImage = project.BackgroundImage(side) != null;
+        backgroundColor.Value = hasImage ? Color.White : Colors.Parse(project.Background[side], Color.White);
+        removeBackground.Enabled = hasImage;
+        fitBox.Enabled = hasImage;
+        fitBox.SelectedIndex = project.BackgroundFit[side] == "contain" ? 1 : 0;
+        dimensionLabel.Text = $"{project.Width:0.##} × {project.Height:0.##} mm  ·  {(side == 0 ? "FRONT" : "BACK")}";
+        syncing = false;
+    }
+
+    readonly ToolTip lockTip = new(), tips = new();
+
+    /// <summary>Brings the layer list in line with the design. The rows are only rebuilt when items were added,
+    /// removed or reordered; otherwise they are just redrawn (names, locks), so the list never blinks.</summary>
+    void SyncLayers()
+    {
+        syncing = true;
+        var list = project.Elements[side].AsEnumerable().Reverse().ToList();
+        bool same = layers.Items.Count == list.Count && list.Select((el, i) => ReferenceEquals(layers.Items[i], el)).All(x => x);
+        if (!same)
+        {
+            layers.BeginUpdate();
+            layers.Items.Clear();
+            foreach (var el in list) layers.Items.Add(el);
+            layers.EndUpdate();
+        }
+        if (!ReferenceEquals(layers.SelectedItem, canvas.Selected)) layers.SelectedItem = canvas.Selected;
+        if (same) layers.Invalidate();
+        SetText(layerCount, $"{list.Count} item{(list.Count == 1 ? "" : "s")}");
+        var sel = canvas.Selected;
+        lockButton.Visible = deleteButton.Visible = duplicateButton.Visible = sel != null;
+        if (sel != null)
+        {
+            var icon = sel.Locked ? "🔒" : "🔓";
+            if (lockButton.Icon != icon) { lockButton.Icon = icon; lockButton.Invalidate(); lockTip.SetToolTip(lockButton, sel.Locked ? "Unlock" : "Lock (keeps it from moving)"); }
+            deleteButton.Enabled = !sel.Locked;
+        }
+        syncing = false;
+    }
+
+    /// <summary>Changes a label only when its text changes (a see-through label repaints the glass behind it).</summary>
+    static void SetText(Control c, string text) { if (c.Text != text) c.Text = text; }
+
+    void SwitchSide(int s)
+    {
+        side = s;
+        canvas.Selected = null;
+        RefreshAll();
+    }
+
+    void SetZoom(int value)
+    {
+        value = Math.Clamp((int)Math.Round(value / 5.0) * 5, 50, 150);
+        if (zoomBar.Value != value) { zoomBar.Value = value; return; }
+        canvas.Zoom = value / 100f;
+        zoomLabel.Text = value + "%";
+        settings.Zoom = value;
+    }
+
+    /// <summary>Changes the card size without stretching the design: each element keeps its proportions and
+    /// relative position. keepSize keeps physical sizes (orientation flip); otherwise the design scales to fit the
+    /// new card. Anything larger than the new card is shrunk to fit.</summary>
+    void ResizeCard(double newW, double newH, bool keepSize = false)
+    {
+        double oldW = project.Width, oldH = project.Height;
+        newW = Math.Round(Card.ClampMm(newW, oldW), 2); newH = Math.Round(Card.ClampMm(newH, oldH), 2);
+        if (newW == oldW && newH == oldH) { SyncCardSetup(); return; }
+        Edit("cardsize", () =>
+        {
+            double s = keepSize ? 1 : Math.Min(newW / oldW, newH / oldH);
+            var oldC = Card.CanvasSize(oldW, oldH); var newC = Card.CanvasSize(newW, newH);
+            double pxRatio = (newC.Width / newW) / (oldC.Width / oldW);
+            foreach (var list in project.Elements)
+                foreach (var el in list)
+                {
+                    double wMm = el.W / Card.W * oldW * s, hMm = el.H / Card.H * oldH * s;
+                    double fit = Math.Min(1, Math.Min(newW / wMm, newH / hMm)), cx = (el.X + el.W / 2) / Card.W, cy = (el.Y + el.H / 2) / Card.H, k = s * fit * pxRatio;
+                    wMm *= fit; hMm *= fit;
+                    el.W = wMm / newW * Card.W; el.H = hMm / newH * Card.H;
+                    el.X = Math.Max(0, Math.Min(Card.W - el.W, cx * Card.W - el.W / 2));
+                    el.Y = Math.Max(0, Math.Min(Card.H - el.H, cy * Card.H - el.H / 2));
+                    el.Size = Math.Max(6, Math.Min(120, Math.Round(el.Size * k, 1)));
+                    if (el.Radius > 0) el.Radius = Math.Max(0, Math.Min(100, Math.Round(el.Radius * k, 1)));
+                }
+            project.Width = newW; project.Height = newH;
+        }, rebuild: true);
+    }
+
+    // ── Elements ──
+
+    /// <summary>Canvas pixels to card units (one unit is a different length across and down unless the card is CR80-shaped).</summary>
+    (double w, double h) PxToUnits(double wpx, double hpx)
+    {
+        var c = Card.CanvasSize(project);
+        return (wpx * Card.W / c.Width, hpx * Card.H / c.Height);
+    }
+
+    void AddElement(string type, string shapeKind = "rect")
+    {
+        var el = type switch
+        {
+            "text" => new Element { Type = "text", Text = "Your text", Name = "Text", W = 180, H = 42, Size = 24 },
+            "qr" => new Element { Type = "qr", Text = "https://example.com", Name = "QR code", W = 76, H = 76 },
+            "number" => new Element { Type = "number", Text = "{{CardNo}}", Name = "Card no.", W = 130, H = 40, Size = 22, Bold = true, Weight = 700 },
+            "barcode" => new Element { Type = "barcode", Text = "{{CardNo}}", Name = "Barcode", W = 190, H = 56 },
+            _ => new Element { Type = "shape", Name = Card.ShapeName(shapeKind), W = 120, H = 70, ShapeKind = shapeKind, Radius = shapeKind == "roundRect" ? 12 : 0 },
+        };
+        (el.W, el.H) = PxToUnits(el.W, el.H);
+        el.X = (Card.W - el.W) / 2; el.Y = (Card.H - el.H) / 2;
+        Edit(null, () => project.Elements[side].Add(el));
+        canvas.Selected = el;
+        canvas.Focus();
+    }
+
+    const string PictureFilter = "Pictures|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|All files|*.*";
+
+    string PickPicture(string title)
+    {
+        using var dlg = new OpenFileDialog { Filter = PictureFilter, Title = title };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+        try { return Images.ImportFile(dlg.FileName); }
+        catch { Msg.Error(this, "That file is not a picture Card Studio can read. Use a PNG, JPEG, BMP, GIF or TIFF file."); return null; }
+    }
+
+    void AddImage()
+    {
+        string path = null;
+        using (var dlg = new OpenFileDialog { Filter = PictureFilter, Title = "Add a picture" })
+        {
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            path = dlg.FileName;
+        }
+        string url;
+        try { url = Images.ImportFile(path); }
+        catch { Msg.Error(this, "That file is not a picture Card Studio can read. Use a PNG, JPEG, BMP, GIF or TIFF file."); return; }
+        var bmp = Images.ForScreen(url);
+        double boxW = 130, boxH = 150;
+        if (bmp != null) { double k = Math.Min(boxW / bmp.Width, boxH / bmp.Height); boxW = bmp.Width * k; boxH = bmp.Height * k; }
+        var (w, h) = PxToUnits(boxW, boxH);
+        var el = new Element { Type = "image", Name = Path.GetFileName(path), Src = url, W = w, H = h, X = (Card.W - w) / 2, Y = (Card.H - h) / 2 };
+        Edit(null, () => project.Elements[side].Add(el));
+        canvas.Selected = el;
+        canvas.Focus();
+    }
+
+    void ReplaceImage(Element el)
+    {
+        var url = PickPicture("Replace picture");
+        if (url != null) Edit(null, () => el.Src = url, rebuild: true);
+    }
+
+    void ChooseBackgroundImage()
+    {
+        var url = PickPicture($"Background picture · {(side == 0 ? "front" : "back")}");
+        if (url != null) Edit("background", () => project.SetBackgroundImage(side, url), rebuild: true);
+    }
+
+    void DeleteSelected()
+    {
+        var el = canvas.Selected;
+        if (el == null) return;
+        if (el.Locked) { Msg.Info(this, "Unlock this item to delete it."); return; }
+        canvas.Selected = null;
+        Edit(null, () => project.Elements[side].Remove(el), rebuild: true);
+        canvas.Focus();
+    }
+
+    void DuplicateSelected()
+    {
+        var el = canvas.Selected;
+        if (el == null) return;
+        var copy = el.Clone();
+        copy.Id = Card.NewId();
+        copy.Name = el.DisplayName + " copy";
+        copy.X = Math.Min(Card.W - copy.W, el.X + 12);
+        copy.Y = Math.Min(Card.H - copy.H, el.Y + 12);
+        Edit(null, () => project.Elements[side].Add(copy));
+        canvas.Selected = copy;
+        canvas.Focus();
+    }
+
+    void MoveLayer(int delta)
+    {
+        var el = canvas.Selected;
+        if (el == null) return;
+        var list = project.Elements[side];
+        int i = list.IndexOf(el), j = i + delta;
+        if (i < 0 || j < 0 || j >= list.Count) return;
+        Edit(null, () => { list.RemoveAt(i); list.Insert(j, el); });
+    }
+
+    // ── Properties panel ──
+
+    TextBox textField;
+    static readonly Font UndoFont = new("Segoe UI Symbol", 13f), SmallIcon = new("Segoe UI Symbol", 10f);
+    readonly Dictionary<string, NumericUpDown> arrange = new();
+
+    void FocusTextField()
+    {
+        if (textField == null) return;
+        textField.Focus();
+        textField.SelectAll();
+    }
+
+    /// <summary>
+    /// Rebuilds the properties panel for the selection — only when what it shows changes (another item, or the same
+    /// item locked/unlocked or turned into another shape, or another theme). Every click used to rebuild it.
+    /// The new fields replace the old ones in one step, and the panel is only invalidated, not painted on the spot:
+    /// the window then paints it once, off screen (a click turns that on), so its see-through layers never show
+    /// one by one. (Forcing an immediate repaint here bypassed the off-screen drawing and made the panel flicker.)
+    /// </summary>
+    bool rebuilding;
+    /// <summary>How many times the properties panel was rebuilt (tests).</summary>
+    public int Rebuilds;
+    object builtFor = "nothing yet";   // the element (or "empty") the panel shows
+    string builtKey;
+
+    void RebuildProperties() => RebuildProperties(false);
+    void RebuildProperties(bool force)
+    {
+        if (rebuilding) return;   // the selection was cleared while rebuilding: the rebuild under way covers it
+        var el = canvas.Selected;
+        if (el != null && !project.Elements[side].Contains(el)) el = null;
+        string key = el == null ? $"empty|{Theme.Preference}" : $"{el.Type}|{el.Locked}|{el.ShapeKind}|{Theme.Preference}";
+        if (!force && ReferenceEquals(builtFor, (object)el ?? "empty") && key == builtKey) { SyncLayers(); SyncArrange(); return; }
+        rebuilding = true;
+        try
+        {
+            Rebuilds++;
+            SmoothChange();
+            RebuildPropertiesNow();
+            builtFor = (object)canvas.Selected ?? "empty";
+            builtKey = canvas.Selected == null ? $"empty|{Theme.Preference}" : $"{canvas.Selected.Type}|{canvas.Selected.Locked}|{canvas.Selected.ShapeKind}|{Theme.Preference}";
+            (propsScroll.Parent ?? propsScroll).Invalidate(true);
+        }
+        finally { rebuilding = false; }
+    }
+
+    void RebuildPropertiesNow()
+    {
+        var el = canvas.Selected;
+        if (el != null && !project.Elements[side].Contains(el)) el = canvas.Selected = null;
+        propsContent.SuspendLayout();
+        foreach (Control c in propsContent.Controls.Cast<Control>().ToList()) c.Dispose();
+        propsContent.Controls.Clear();
+        arrange.Clear();
+        textField = null;
+        SyncLayers();
+        var b = new PropsBuilder(propsContent);
+        if (el == null)
+        {
+            propsTitle.Text = "Properties";
+            b.Empty("Select an item", "Choose an item on the card or add a new one from the toolbar to change it here.");
+            b.Gap(16);
+            b.Tip("Design tip", "Keep important text at least 3 mm from the card edge.");
+        }
+        else BuildFor(b, el);
+        b.Finish();
+        propsContent.ResumeLayout();
+        Theme.Apply(propsContent);
+        propsScroll.ScrollToTop();
+    }
+
+    void BuildFor(PropsBuilder b, Element el)
+    {
+        propsTitle.Text = el.Type switch { "text" => "Text", "number" => "Card number", "image" => "Picture", "qr" => "QR code", "barcode" => "Barcode", _ => Card.ShapeName(el.ShapeKind) };
+        if (el.Locked) b.Note("🔒 Locked · it can't be moved, but its content can be changed.");
+
+        if (el.IsText || el.Type is "qr" or "barcode")
+        {
+            b.Section("CONTENT");
+            bool multi = el.IsText;
+            textField = new TextBox { Text = el.Text.Replace("\n", "\r\n"), Multiline = multi, ScrollBars = multi ? ScrollBars.Vertical : ScrollBars.None, Height = multi ? 66 : 24, AcceptsReturn = multi, BorderStyle = BorderStyle.FixedSingle, Width = 256 };
+            textField.TextChanged += (s, e) => Edit("text:" + el.Id, () =>
+            {
+                el.Text = textField.Text.Replace("\r\n", "\n");
+                if (el.Type == "text") el.Name = el.Text.Length > 24 ? el.Text[..24] : el.Text;
+            });
+            b.Field(el.Type == "qr" ? "QR content" : el.Type == "barcode" ? "Barcode content" : "Text", textField);
+            b.Help(el.Type switch
+            {
+                "number" => "Shows the card number. Set the first number when you print.",
+                "qr" => "Can include {{CardNo}}, the card number, and dates such as {{Year}}.",
+                "barcode" => "Code 128. Usually {{CardNo}}; letters, digits and symbols work.",
+                _ => "Placeholders: {{CardNo}}, {{Year}}, {{YY}}, {{Month}}, {{Day}}, {{Today}}.",
+            });
+        }
+
+        if (el.IsText)
+        {
+            b.Section("FONT");
+            var font = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 180 };
+            foreach (var f in Card.FontChoices) font.Items.Add(Card.FirstFontName(f));
+            if (!Card.FontChoices.Contains(el.Font)) font.Items.Add(Card.FirstFontName(el.Font));
+            font.SelectedIndex = Math.Max(0, Card.FontChoices.Contains(el.Font) ? Array.IndexOf(Card.FontChoices, el.Font) : font.Items.Count - 1);
+            font.SelectedIndexChanged += (s, e) => { if (font.SelectedIndex < Card.FontChoices.Length) Edit(null, () => el.Font = Card.FontChoices[font.SelectedIndex]); };
+            var size = new NumBox { Minimum = 6, Maximum = 120, DecimalPlaces = 1, Increment = 1, Width = 64, Value = (decimal)Math.Clamp(el.Size, 6, 120), BorderStyle = BorderStyle.FixedSingle };
+            size.ValueChanged += (s, e) => Edit("size:" + el.Id, () => el.Size = (double)size.Value);
+            b.Row(("Font", font, 180), ("Size (px)", size, 64));
+
+            var styles = new Segmented("B", "I", "U", "S") { Multi = true };
+            string[] keys = { "bold", "italic", "underline", "strike" };
+            for (int i = 0; i < 4; i++)
+            {
+                styles.Buttons[i].Width = 34;
+                styles.Buttons[i].Font = new Font("Segoe UI", 9.5f * Dpi.Boost, i switch { 0 => FontStyle.Bold, 1 => FontStyle.Italic, 2 => FontStyle.Underline, _ => FontStyle.Strikeout });
+            }
+            void SyncStyles() { styles.Buttons[0].Checked = el.IsBold; styles.Buttons[1].Checked = el.Italic; styles.Buttons[2].Checked = el.Underline; styles.Buttons[3].Checked = el.Strike; foreach (var sb in styles.Buttons) sb.Invalidate(); }
+            SyncStyles();
+            styles.Picked += i => Edit(null, () =>
+            {
+                switch (keys[i])
+                {
+                    case "bold": el.Bold = !el.IsBold; break;
+                    case "italic": el.Italic = !el.Italic; break;
+                    case "underline": el.Underline = !el.Underline; break;
+                    default: el.Strike = !el.Strike; break;
+                }
+                SyncStyles();
+            });
+            var color = new ColorWell { Value = Colors.Parse(el.Color, Color.Black), Size = new Size(64, 30) };
+            color.ColorPicked += c => Edit(null, () => el.Color = Colors.Hex(c));
+            b.Row(("Style", styles, 150), ("Colour", color, 64));
+
+            var align = new Segmented("Left", "Centre", "Right", "Justify");
+            foreach (var ab in align.Buttons) ab.Width = 59;
+            align.Select(Array.IndexOf(new[] { "left", "center", "right", "justify" }, el.Align));
+            align.Picked += i => Edit(null, () => el.Align = new[] { "left", "center", "right", "justify" }[i]);
+            b.Field("Alignment", align);
+        }
+
+        if (el.Type == "image")
+        {
+            b.Section("PICTURE");
+            var fit = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 252 };
+            fit.Items.AddRange(new object[] { "Fill frame · crop edges", "Show full picture" });
+            fit.SelectedIndex = el.Fit == "contain" ? 1 : 0;
+            fit.SelectedIndexChanged += (s, e) => Edit(null, () => el.Fit = fit.SelectedIndex == 1 ? "contain" : "cover");
+            b.Field("Fit", fit);
+            var replace = new FlatButton("Replace picture…") { Quiet = false, Size = new Size(252, 30) };
+            replace.Click += (s, e) => ReplaceImage(el);
+            b.Field(null, replace);
+            if (!Images.CanDecode(el.Src)) b.Note("This picture's format can't be shown. Replace it with a PNG or JPEG.");
+        }
+
+        if (el.Type == "shape")
+        {
+            b.Section("SHAPE");
+            var kind = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 180 };
+            foreach (var k in Card.ShapeKinds) kind.Items.Add(Card.ShapeName(k));
+            kind.SelectedIndex = Math.Max(0, Array.IndexOf(Card.ShapeKinds, el.ShapeKind));
+            kind.SelectedIndexChanged += (s, e) => Edit(null, () =>
+            {
+                if (el.Name == Card.ShapeName(el.ShapeKind)) el.Name = Card.ShapeName(Card.ShapeKinds[kind.SelectedIndex]);
+                el.ShapeKind = Card.ShapeKinds[kind.SelectedIndex];
+            }, rebuild: true);
+            var fill = new ColorWell { Value = Colors.Parse(el.Fill, Color.FromArgb(0xdf, 0xf0, 0xe9)), Size = new Size(64, 30) };
+            fill.ColorPicked += c => Edit(null, () => el.Fill = Colors.Hex(c));
+            b.Row(("Shape", kind, 180), ("Fill", fill, 64));
+            if (el.ShapeKind == "roundRect")
+            {
+                var radius = new NumBox { Minimum = 0, Maximum = 100, Width = 80, Value = (decimal)Math.Clamp(el.Radius <= 0 ? 12 : el.Radius, 0, 100), BorderStyle = BorderStyle.FixedSingle };
+                radius.ValueChanged += (s, e) => Edit("radius:" + el.Id, () => el.Radius = (double)radius.Value);
+                b.Field("Corner radius (px)", radius);
+            }
+        }
+
+        b.Section("SIZE & POSITION (mm)");
+        NumericUpDown Num(string key, decimal min, decimal max, int decimals = 1)
+        {
+            var n = new NumBox { Minimum = min, Maximum = max, DecimalPlaces = decimals, Increment = decimals == 0 ? 1 : 0.5m, Width = 80, BorderStyle = BorderStyle.FixedSingle, Enabled = !el.Locked };
+            n.ValueChanged += (s, e) => { if (!syncing) Edit($"{key}:{el.Id}", () => SetArrange(el, key, (double)n.Value), arrangeOnly: true); };
+            arrange[key] = n;
+            return n;
+        }
+        b.Row(("Width", Num("w", 0.5m, 300), 80), ("Height", Num("h", 0.5m, 300), 80), ("Angle (°)", Num("angle", -360, 360, 0), 80));
+        b.Row(("Left", Num("x", -300, 300), 80), ("Top", Num("y", -300, 300), 80), ("Opacity %", Num("opacity", 0, 100, 0), 80));
+        SyncArrange();
+
+        var alignCard = new FlowLayoutPanel { Width = 256, Height = 64, WrapContents = true, Margin = Padding.Empty, BackColor = Color.Transparent };
+        foreach (var (label, key) in new[] { ("Left", "left"), ("Centre", "center"), ("Right", "right"), ("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom") })
+        {
+            var ab = new FlatButton(label) { Quiet = false, Size = new Size(80, 28), Margin = new Padding(0, 0, 4, 4), Enabled = !el.Locked };
+            ab.Click += (s, e) => Edit(null, () =>
+            {
+                if (key == "left") el.X = 0; if (key == "center") el.X = (Card.W - el.W) / 2; if (key == "right") el.X = Card.W - el.W;
+                if (key == "top") el.Y = 0; if (key == "middle") el.Y = (Card.H - el.H) / 2; if (key == "bottom") el.Y = Card.H - el.H;
+            }, arrangeOnly: true);
+            alignCard.Controls.Add(ab);
+        }
+        b.Field("Align to card", alignCard);
+        b.Gap(12);
+    }
+
+    void SetArrange(Element el, string key, double v)
+    {
+        double mmX = Card.W / project.Width, mmY = Card.H / project.Height;
+        switch (key)
+        {
+            case "w":   // a new size keeps the item on the card, like the resize handles do
+                el.W = Math.Clamp(v * mmX, 1, Card.W);
+                if (el.Angle % 360 == 0) el.X = Math.Max(0, Math.Min(el.X, Card.W - el.W));
+                break;
+            case "h":
+                el.H = Math.Clamp(v * mmY, 1, Card.H);
+                if (el.Angle % 360 == 0) el.Y = Math.Max(0, Math.Min(el.Y, Card.H - el.H));
+                break;
+            case "x": el.X = v * mmX; break;
+            case "y": el.Y = v * mmY; break;
+            case "angle": el.Angle = v; break;
+            case "opacity": el.Opacity = Math.Clamp(v / 100, 0, 1); break;
+        }
+    }
+
+    void SyncArrange()
+    {
+        var el = canvas.Selected;
+        if (el == null || arrange.Count == 0) return;
+        syncing = true;
+        double mmX = project.Width / Card.W, mmY = project.Height / Card.H;
+        void Set(string key, double v) { if (arrange.TryGetValue(key, out var n) && !n.Focused) n.Value = Math.Clamp((decimal)Math.Round(v, n.DecimalPlaces), n.Minimum, n.Maximum); }
+        Set("w", el.W * mmX); Set("h", el.H * mmY); Set("x", el.X * mmX); Set("y", el.Y * mmY);
+        Set("angle", el.Angle); Set("opacity", el.Opacity * 100);
+        syncing = false;
+    }
+
+    // ── Files ──
+
+    void NewProject()
+    {
+        if (!Msg.Confirm(this, "Start a new card design?\n\nThe current design will be replaced. Use Save project first if you want to keep it as a file. (Until you close Card Studio, Undo can bring it back.)", "New design")) return;
+        ReplaceProject(new Project(), null);
+    }
+
+    void OpenProject()
+    {
+        using var dlg = new OpenFileDialog { Filter = "Card Studio projects|*.json|All files|*.*", Title = "Open project" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var p = ProjectFile.Parse(File.ReadAllText(dlg.FileName), out int skipped);
+            ReplaceProject(p, null);
+            if (skipped > 0) Msg.Info(this, $"{skipped} item{(skipped == 1 ? "" : "s")} in this file could not be read and {(skipped == 1 ? "was" : "were")} left out.");
+        }
+        catch { Msg.Error(this, "That file is not a Card Studio project, or it is damaged."); }
+    }
+
+    void SaveProjectAs()
+    {
+        using var dlg = new SaveFileDialog { Filter = "Card Studio projects|*.json", FileName = Templates.SafeFileName(project.Name) + ".json", Title = "Save project" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try { File.WriteAllText(dlg.FileName, ProjectFile.ToJson(project)); }
+        catch (Exception ex) { Msg.Error(this, "The project could not be saved:\n" + ex.Message); }
+    }
+
+    void OpenTemplates()
+    {
+        using var f = new TemplateForm(project, settings);
+        if (f.ShowDialog(this) == DialogResult.OK && f.Chosen != null) ReplaceProject(f.Chosen, null);
+    }
+
+    void OpenPrint()
+    {
+        SaveNow();
+        using var f = new PrintForm(project, settings);
+        f.ShowDialog(this);
+        settings.Save();
+    }
+
+    // ── Keys ──
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        bool typing = ActiveControl is TextBoxBase || ActiveControl is NumericUpDown || ActiveControl?.Parent is NumericUpDown || ActiveControl is ComboBox;
+        switch (keyData)
+        {
+            case Keys.Control | Keys.S: SaveProjectAs(); return true;
+            case Keys.Control | Keys.O: OpenProject(); return true;
+            case Keys.Control | Keys.P: OpenPrint(); return true;
+            case Keys.Alt | Keys.D1: SwitchSide(0); return true;
+            case Keys.Alt | Keys.D2: SwitchSide(1); return true;
+        }
+        if (!typing)
+        {
+            switch (keyData)
+            {
+                case Keys.Control | Keys.Z: Undo(); return true;
+                case Keys.Control | Keys.Y:
+                case Keys.Control | Keys.Shift | Keys.Z: Redo(); return true;
+                case Keys.Control | Keys.D: DuplicateSelected(); return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void OnShown(EventArgs e) { base.OnShown(e); canvas.Focus(); }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        // the last changes must be on disk before the window goes; if they can't be, ask rather than lose them quietly
+        if (!SaveNow() && !Msg.Confirm(this, "Your latest changes could not be saved:\n\n" + storageNote.Text +
+                "\n\nClose Card Studio anyway? Those changes will be lost. (Cancel, then use Save project to keep them in a file.)", "Not saved"))
+        {
+            e.Cancel = true;
+            return;
+        }
+        settings.Save();
+        base.OnFormClosing(e);
+    }
+}
+
+static class ControlExt
+{
+    public static T At<T>(this T c, int x, int y) where T : Control { c.Location = new Point(x, y); return c; }
+}
+
+/// <summary>Stacks property fields down the right-hand panel.</summary>
+sealed class PropsBuilder
+{
+    // Laid out in 100 % pixels (X, Width, y); each control is scaled for the screen as it is placed, because the
+    // window was scaled before these fields exist.
+    readonly Panel host;
+    int y = 4;
+    const int X = 18, Width = 256;
+    public PropsBuilder(Panel host) { this.host = host; }
+
+    static Point At(int x, int y) => new(Dpi.S(x), Dpi.S(y));
+    /// <summary>Places a control made in 100 % pixels.</summary>
+    void Place(Control c, int x, int top) { Dpi.Scale(c); c.Location = At(x, top); host.Controls.Add(c); }
+    /// <summary>Places a label (sized by its text, which is already at the screen's scale).</summary>
+    void Label(Control c, int x, int top) { c.Location = At(x, top); host.Controls.Add(c); }
+    static int H(Control c) => Dpi.Unscale(c.Height);
+
+    public void Gap(int h) => y += h;
+    /// <summary>Gives the host its content height, so the glass scroller knows how far it scrolls.</summary>
+    public void Finish() => host.Height = Dpi.S(y + 8);
+    public void Section(string title)
+    {
+        y += 10;
+        Place(new SidePanel { Size = new Size(Width, 1), Edges = AnchorStyles.Top }, X, y);
+        y += 10;
+        Label(new Caption(title, Theme.Eyebrow, Caption.Kind.Muted), X, y);
+        y += 18;
+    }
+    public void Field(string label, Control c)
+    {
+        if (label != null) { Label(new Caption(label, Theme.Small, Caption.Kind.Muted), X, y); y += 17; }
+        if (c.Width > Width) c.Width = Width;
+        Place(c, X, y);
+        y += H(c) + 8;
+    }
+    public void Row(params (string label, Control c, int w)[] cells)
+    {
+        int x = X, h = 0;
+        foreach (var (label, c, w) in cells)
+        {
+            Label(new Caption(label, Theme.Small, Caption.Kind.Muted), x, y);
+            Place(c, x, y + 17);
+            h = Math.Max(h, H(c));
+            x += w + 8;
+        }
+        y += 17 + h + 8;
+    }
+    Caption Wrapped(string text, Caption.Kind role, int extra)
+    {
+        var c = new Caption(text, Theme.Small, role) { AutoSize = false, Size = new Size(Dpi.S(Width), 0) };
+        c.Height = TextRenderer.MeasureText(text, c.Font, new Size(c.Width, 0), TextFormatFlags.WordBreak).Height + Dpi.S(extra);
+        return c;
+    }
+    public void Help(string text)
+    {
+        var c = Wrapped(text, Caption.Kind.Muted, 2);
+        Label(c, X, y - 4);
+        y += H(c) + 2;
+    }
+    public void Note(string text)
+    {
+        var c = Wrapped(text, Caption.Kind.Accent, 4);
+        Label(c, X, y + 6);
+        y += H(c) + 10;
+    }
+    public void Empty(string title, string text)
+    {
+        y += 40;
+        Label(new Caption("↖", new Font("Segoe UI Symbol", 22f * Dpi.Boost), Caption.Kind.Accent), X + Width / 2 - 14, y);
+        y += 48;
+        Label(new Caption(title, Theme.Bold) { AutoSize = false, Size = Dpi.S(new Size(Width, 22)), TextAlign = ContentAlignment.MiddleCenter }, X, y);
+        y += 24;
+        Label(new Caption(text, Theme.Small, Caption.Kind.Muted) { AutoSize = false, Size = Dpi.S(new Size(Width, 40)), TextAlign = ContentAlignment.TopCenter }, X, y);
+        y += 40;
+    }
+    public void Tip(string title, string text)
+    {
+        Label(new Caption("✦  " + title, Theme.SmallBold, Caption.Kind.Accent), X, y);
+        y += 18;
+        Help(text);
+    }
+}
+
+/// <summary>The layer list: top item first, with a lock toggle on each row.</summary>
+sealed class LayerList : ListBox
+{
+    public event Action<Element> LockClicked;
+    public LayerList()
+    {
+        DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Dpi.S(32); BorderStyle = BorderStyle.None; IntegralHeight = false;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+    }
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        var g = e.Graphics;
+        var bounds = e.Bounds;
+        using (var bg = new SolidBrush(Theme.Surface)) g.FillRectangle(bg, bounds);
+        if (e.Index < 0 || e.Index >= Items.Count) return;
+        var el = (Element)Items[e.Index];
+        bool sel = (e.State & DrawItemState.Selected) != 0;
+        // the selected row is a filled accent pill, like TeamWork's selected side-bar item
+        if (sel) Theme.PaintFill(g, new RectangleF(bounds.X + 2, bounds.Y + 2, bounds.Width - 4, bounds.Height - 4), Dpi.S(10f), alpha: Theme.Dark ? 200 : 235);
+        string glyph = el.Type switch { "text" => "T", "image" => "▧", "qr" => "▦", "barcode" => "▥", "number" => "#", _ => "◩" };
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+        TextRenderer.DrawText(g, glyph, Theme.Glyph9, new Rectangle(bounds.X + Dpi.S(10), bounds.Y, Dpi.S(20), bounds.Height), sel ? Theme.OnAccent : Theme.Accent, flags);
+        var name = el.DisplayName.Replace("\n", " ");
+        TextRenderer.DrawText(g, name, Theme.UiFont, new Rectangle(bounds.X + Dpi.S(32), bounds.Y, bounds.Width - Dpi.S(64), bounds.Height), sel ? Theme.OnAccent : Theme.Text, flags);
+        TextRenderer.DrawText(g, el.Locked ? "🔒" : "🔓", Theme.Emoji8, new Rectangle(bounds.Right - Dpi.S(30), bounds.Y, Dpi.S(24), bounds.Height), sel ? Theme.OnAccent : el.Locked ? Theme.Text : Theme.Muted, flags);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        int i = IndexFromPoint(e.Location);
+        if (i >= 0 && e.X >= Width - Dpi.S(32) && Items[i] is Element el) { LockClicked?.Invoke(el); return; }
+        base.OnMouseDown(e);
+    }
+    protected override void OnPaintBackground(PaintEventArgs e) { using var b = new SolidBrush(Theme.Surface); e.Graphics.FillRectangle(b, ClientRectangle); }
+}
+
+/// <summary>The brand in the top bar: the gradient mark, as TeamWork's logo tile.</summary>
+sealed class BrandMark : Control
+{
+    static Bitmap logo;
+    public BrandMark() { Size = new Size(200, 42); SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true); BackColor = Color.Transparent; }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        logo ??= AppIcon.Picture(Dpi.S(42));   // the app icon, drawn at its own size
+        g.DrawImageUnscaled(logo, -Dpi.S(2), 0);
+        TextRenderer.DrawText(g, "card", Theme.Brand, new Point(Dpi.S(46), Dpi.S(3)), Theme.Text, TextFormatFlags.NoPadding);
+        int w = TextRenderer.MeasureText(g, "card", Theme.Brand, Size.Empty, TextFormatFlags.NoPadding).Width;
+        TextRenderer.DrawText(g, "studio", Theme.BrandLight, new Point(Dpi.S(46) + w, Dpi.S(3)), Theme.Accent, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, "DESIGN · PERSONALIZE · PRINT", Theme.Eyebrow, new Point(Dpi.S(47), Dpi.S(27)), Theme.Muted, TextFormatFlags.NoPadding);
+    }
+}
+
+/// <summary>The print shortcut at the bottom of the properties panel: a glass tile with the gradient icon.</summary>
+sealed class PrintShortcut : Control
+{
+    bool hover, down;
+    public PrintShortcut()
+    {
+        SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = Color.Transparent; Cursor = Cursors.Hand;
+    }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { down = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnClick(EventArgs e) { if (down) { down = false; Invalidate(); Update(); } base.OnClick(e); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var r = new RectangleF(Dpi.S(14), Dpi.S(6), Width - Dpi.S(30), Height - Dpi.S(14));
+        if (down) r = Theme.PressInset(r);
+        Theme.PaintGlass(g, r, 14, strong: true, shadow: !down, tint: hover ? (Theme.Dark ? Color.FromArgb(170, 54, 58, 70) : Color.FromArgb(240, 255, 255, 255)) : null);
+        float iconSize = Dpi.S(34f);
+        var icon = new RectangleF(r.X + Dpi.S(10), r.Y + (r.Height - iconSize) / 2, iconSize, iconSize);
+        Theme.PaintFill(g, icon, 10);
+        TextRenderer.DrawText(g, "▣", Theme.Glyph12, Rectangle.Round(icon), Theme.OnAccent, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(g, "Print cards", Theme.Bold, new Point((int)r.X + Dpi.S(54), (int)r.Y + Dpi.S(10)), Theme.Text, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, "One card, or a numbered run", Theme.Small, new Point((int)r.X + Dpi.S(54), (int)r.Y + Dpi.S(29)), Theme.Muted, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, "→", Theme.Bold, new Rectangle((int)r.Right - Dpi.S(30), (int)r.Y, Dpi.S(20), (int)r.Height), Theme.Accent, TextFormatFlags.VerticalCenter);
+    }
+}
+
+/// <summary>Message boxes with the app's title.</summary>
+static class Msg
+{
+    public static void Info(IWin32Window owner, string text) => MessageBox.Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    public static void Error(IWin32Window owner, string text) => MessageBox.Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    public static bool Confirm(IWin32Window owner, string text, string title = "Card Studio") =>
+        MessageBox.Show(owner, text, title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
+    public static DialogResult YesNo(IWin32Window owner, string text) => MessageBox.Show(owner, text, "Card Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+}

@@ -1,0 +1,380 @@
+using CardStudio.Model;
+using CardStudio.Render;
+
+namespace CardStudio.UI;
+
+/// <summary>
+/// Print one card (the default) or a run of cards numbered in sequence. Shows the first (and last) card exactly as
+/// it will print, checks the design, and after a run prints correctly moves the card number on, so the sequence
+/// continues next time. The number is kept in the settings, outside the design, so undo never winds it back.
+/// </summary>
+public class PrintForm : GlassForm
+{
+    readonly Project project;
+    readonly Settings settings;
+    readonly TextBox number;
+    readonly NumericUpDown quantity;
+    readonly RadioButton frontOnly, bothSides, vivid, extra, standard;
+    readonly Caption summary, numberHint, readinessTitle, readinessText;
+    readonly GlassCard readiness;
+    bool readinessIssues;
+    readonly FlowLayoutPanel preview;
+    readonly FlatButton printButton, preferences;
+    readonly ComboBox printerBox;
+    readonly NumericUpDown offsetX, offsetY;
+    readonly Caption printerNote;
+    const string AskEachTime = "Ask each time (Windows print dialog)";
+    /// <summary>Read once when the window opens: asking Windows can be slow with network printers.</summary>
+    readonly List<string> installedPrinters = CardPrinter.InstalledPrinters();
+    readonly ToolTip tips = new();
+    readonly System.Windows.Forms.Timer previewTimer = new() { Interval = 150 };
+    readonly List<Image> previewImages = new();
+
+    public PrintForm(Project project, Settings settings)
+    {
+        this.project = project; this.settings = settings;
+        Text = "Print cards";
+        Font = Theme.UiFont;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(860, Math.Min(680, Screen.PrimaryScreen.WorkingArea.Height - 48));
+        KeyPreview = true;
+
+        Controls.Add(new Caption("CHECK BEFORE PRINTING", Theme.Eyebrow, Caption.Kind.Muted).At(24, 18));
+        Controls.Add(new Caption("Print cards", Theme.Title).At(22, 32));
+        summary = new Caption("", Theme.UiFont, Caption.Kind.Muted).At(24, 66);
+        Controls.Add(summary);
+
+        int y = 98;
+        Controls.Add(new Caption("Card number", Theme.SmallBold).At(24, y));
+        number = new TextBox { Location = new Point(24, y + 18), Width = 190, MaxLength = 40, Font = new Font("Segoe UI", 10.5f * Dpi.Boost), BorderStyle = BorderStyle.FixedSingle, Text = settings.NextCardNumber };
+        Controls.Add(number);
+        numberHint = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Size = new Size(200, 34), Location = new Point(24, y + 48) };
+        Controls.Add(numberHint);
+
+        Controls.Add(new Caption("Quantity", Theme.SmallBold).At(240, y));
+        var less = new FlatButton("−") { Quiet = false, Location = new Point(240, y + 18), Size = new Size(28, 27) };
+        quantity = new NumBox { Location = new Point(272, y + 19), Width = 62, Minimum = 1, Maximum = Numbering.MaxQuantity, Value = 1, Font = new Font("Segoe UI", 10f * Dpi.Boost), BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Center };
+        var more = new FlatButton("+") { Quiet = false, Location = new Point(338, y + 18), Size = new Size(28, 27) };
+        less.Click += (s, e) => quantity.Value = Math.Max(quantity.Minimum, quantity.Value - 1);
+        more.Click += (s, e) => quantity.Value = Math.Min(quantity.Maximum, quantity.Value + 1);
+        Controls.AddRange(new Control[] { less, quantity, more });
+        Controls.Add(new Caption($"Cards are numbered in sequence (up to {Numbering.MaxQuantity}).", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Size = new Size(150, 34), Location = new Point(240, y + 48) });
+
+        // Each group of choices sits in its own panel, so the two groups pick independently.
+        var sides = new Panel { Location = new Point(420, y), Size = new Size(190, 80) };
+        sides.Controls.Add(new Caption("Sides", Theme.SmallBold).At(0, 0));
+        frontOnly = new RadioButton { Text = "Front only", Location = new Point(2, 20), AutoSize = true };
+        bothSides = new RadioButton { Text = "Front and back", Location = new Point(2, 44), AutoSize = true };
+        sides.Controls.AddRange(new Control[] { frontOnly, bothSides });
+        Controls.Add(sides);
+        var colour = new Panel { Location = new Point(624, y), Size = new Size(212, 80) };
+        colour.Controls.Add(new Caption("Colour", Theme.SmallBold).At(0, 0));
+        vivid = new RadioButton { Text = "Vivid", Location = new Point(2, 20), AutoSize = true };
+        extra = new RadioButton { Text = "Extra vivid", Location = new Point(90, 20), AutoSize = true };
+        standard = new RadioButton { Text = "As designed", Location = new Point(2, 44), AutoSize = true };
+        colour.Controls.AddRange(new Control[] { vivid, extra, standard });
+        Controls.Add(colour);
+
+        tips.SetToolTip(vivid, "Card printers print paler than a screen shows. Vivid strengthens colours and slightly deepens mid-tones.");
+        tips.SetToolTip(extra, "More of both, for printers or ribbons that still print pale.");
+        tips.SetToolTip(standard, "Prints the colours unchanged, with the printer driver's own colour setting.");
+        (settings.PrintBothSides ? bothSides : frontOnly).Checked = true;
+        (settings.PrintColor == "extra" ? extra : settings.PrintColor == "standard" ? standard : vivid).Checked = true;
+
+        y += 88;
+        // The card printer of this computer, as TeamWork's label printer: chosen once, then cards print straight to it.
+        var pc = settings.ThisPc;
+        Controls.Add(new Caption("Printer on this computer", Theme.SmallBold).At(24, y));
+        printerBox = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Location = new Point(24, y + 18), Width = 330 };
+        printerBox.Items.Add(AskEachTime);
+        foreach (var name in installedPrinters) printerBox.Items.Add(name);
+        if (pc.Printer != "" && !printerBox.Items.Contains(pc.Printer)) printerBox.Items.Add(pc.Printer);   // chosen before, not installed now
+        printerBox.SelectedIndex = pc.Printer == "" ? 0 : printerBox.Items.IndexOf(pc.Printer);
+        Controls.Add(printerBox);
+        preferences = new FlatButton("Preferences…") { Quiet = false, Location = new Point(362, y + 16), Size = new Size(112, 28) };
+        tips.SetToolTip(preferences, "The printer driver's own settings: two-sided printing, ribbon, colour. Kept for this computer.");
+        preferences.Click += (s, e) => EditPreferences();
+        Controls.Add(preferences);
+        Controls.Add(new Caption("Position (mm)", Theme.SmallBold).At(500, y));
+        offsetX = new NumBox { Location = new Point(500, y + 19), Width = 62, Minimum = -10, Maximum = 10, Increment = 0.5m, DecimalPlaces = 1, Value = (decimal)pc.OffsetX, BorderStyle = BorderStyle.FixedSingle };
+        offsetY = new NumBox { Location = new Point(616, y + 19), Width = 62, Minimum = -10, Maximum = 10, Increment = 0.5m, DecimalPlaces = 1, Value = (decimal)pc.OffsetY, BorderStyle = BorderStyle.FixedSingle };
+        Controls.Add(offsetX); Controls.Add(offsetY);
+        Controls.Add(new Caption("right", Theme.Small, Caption.Kind.Muted).At(566, y + 22));
+        Controls.Add(new Caption("down", Theme.Small, Caption.Kind.Muted).At(682, y + 22));
+        offsetX.ValueChanged += (s, e) => { settings.ThisPc.OffsetX = (double)offsetX.Value; settings.Save(); };
+        offsetY.ValueChanged += (s, e) => { settings.ThisPc.OffsetY = (double)offsetY.Value; settings.Save(); };
+        printerNote = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Location = new Point(24, y + 50), Size = new Size(812, 30) };
+        Controls.Add(printerNote);
+        printerBox.SelectedIndexChanged += (s, e) =>
+        {
+            var chosen = printerBox.SelectedIndex <= 0 ? "" : (string)printerBox.SelectedItem;
+            var mine = settings.ThisPc;
+            if (chosen == mine.Printer) return;
+            mine.Printer = chosen;
+            mine.Preferences = null;   // settings belong to one printer's driver
+            settings.Save();
+            UpdateDialog();
+        };
+
+        y += 86;
+        readiness = new GlassCard { Location = new Point(20, y - 4), Size = new Size(820, 60), Shadow = false, Radius = 12, Padding = new Padding(0), TintOf = () => readinessIssues ? Color.FromArgb(230, Theme.Warn) : Color.FromArgb(200, Theme.AccentSoft) };
+        readinessTitle = new Caption("", Theme.SmallBold).At(16, 12);
+        readinessText = new Caption("", Theme.Small) { AutoSize = false, Location = new Point(16, 29), Size = new Size(790, 20), AutoEllipsis = true };
+        readiness.Controls.AddRange(new Control[] { readinessTitle, readinessText });
+        Controls.Add(readiness);
+
+        y += 60;
+        int footY = ClientSize.Height - 58;
+        preview = new FlowLayoutPanel { Location = new Point(24, y), Size = new Size(812, footY - y - 8), AutoScroll = true, WrapContents = true, BackColor = Color.Transparent, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+        Controls.Add(preview);
+
+        var foot = new SidePanel { Location = new Point(0, footY), Size = new Size(ClientSize.Width, 58), Edges = AnchorStyles.Top, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };   // stays at the bottom when a scaled window is capped to the screen
+        foot.Controls.Add(new Caption("Print alignment test checks the card size, the position and how the back lines up with the front.", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Location = new Point(24, 12), Size = new Size(430, 34) });
+        var calibration = new FlatButton("Print alignment test") { Location = new Point(466, 14), Size = new Size(150, 32), Quiet = false };
+        calibration.Click += (s, e) => PrintCalibration();
+        foot.Controls.Add(calibration);
+        printButton = new FlatButton("Print 1 card →") { Primary = true, Location = new Point(628, 14), Size = new Size(208, 32) };
+        printButton.Click += (s, e) => PrintCards();
+        foot.Controls.Add(printButton);
+        Controls.Add(foot);
+
+        number.TextChanged += (s, e) => UpdateDialog();
+        quantity.ValueChanged += (s, e) => UpdateDialog();
+        foreach (var r in new[] { frontOnly, bothSides, vivid, extra, standard }) r.CheckedChanged += (s, e) => { if (((RadioButton)s).Checked) UpdateDialog(); };
+        number.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter && printButton.Enabled) { e.SuppressKeyPress = true; PrintCards(); } };
+        previewTimer.Tick += (s, e) => { previewTimer.Stop(); DrawPreviews(); };
+        Dpi.ScaleForm(this);   // laid out in 100 % pixels, scaled once for the screen
+        Theme.Apply(this);
+        UpdateDialog();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape) { Close(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (printButton.Enabled) printButton.Focus(); else number.Focus();
+    }
+
+    public record Options(string Start, int Quantity, int[] Sides, CardRenderer.ColorMode Color);
+    Options Current() => new(number.Text.Trim(), (int)quantity.Value, frontOnly.Checked ? new[] { 0 } : new[] { 0, 1 },
+        extra.Checked ? CardRenderer.ColorMode.Extra : standard.Checked ? CardRenderer.ColorMode.Standard : CardRenderer.ColorMode.Vivid);
+
+    public record Issues(List<string> Blocking, List<string> Warnings, bool Numbered);
+
+    /// <summary>Checks the design before printing: blank sides, content outside the card edge, placeholders that
+    /// won't be filled in and barcodes that can't be encoded. Blocking problems stop printing.</summary>
+    public static Issues Check(Project project, Options o)
+    {
+        var blocking = new List<string>(); var warnings = new List<string>();
+        bool numbered = Numbering.UsesCardNumber(project, o.Sides);
+        if (numbered && Numbering.Parse(o.Start) == null) blocking.Add("Enter a card number that ends in digits, e.g. JTG001");
+        string firstNo = numbered && blocking.Count == 0 ? Numbering.At(o.Start, 0) : "";
+        foreach (var side in o.Sides)
+        {
+            string label = side == 0 ? "Front" : "Back";
+            var elements = project.Elements[side];
+            if (elements.Count == 0 && project.BackgroundImage(side) == null) warnings.Add($"{label} side is blank");
+            foreach (var el in elements)
+            {
+                double a = el.Angle * Math.PI / 180, bw = Math.Abs(el.W * Math.Cos(a)) + Math.Abs(el.H * Math.Sin(a)), bh = Math.Abs(el.W * Math.Sin(a)) + Math.Abs(el.H * Math.Cos(a));
+                double left = el.X + (el.W - bw) / 2, top = el.Y + (el.H - bh) / 2;
+                if (left < -0.5 || top < -0.5 || left + bw > Card.W + 0.5 || top + bh > Card.H + 0.5) warnings.Add($"{label} has content outside the card edge");
+                if (el.Type == "image" && !Images.CanDecode(el.Src)) blocking.Add($"{label} has a picture that can't be read");
+                if (blocking.Count > 0) continue;
+                var value = Numbering.ElementValue(el, firstNo);
+                if (el.Type is "text" or "number" or "qr" or "barcode" && Numbering.UnfilledToken(value) is { } token) warnings.Add($"{label} has a field that won't be filled in: {token}");
+                if (el.Type == "barcode" && !CardRenderer.CanEncodeBarcode(value)) warnings.Add($"{label} has a barcode that can't be encoded");
+                if (el.Type == "qr" && Qr.Modules(value) == null) warnings.Add($"{label} has a QR code with too much content");
+            }
+            if (project.BackgroundImage(side) is { } bg && !Images.CanDecode(bg)) blocking.Add($"{label} background picture can't be read");
+        }
+        return new Issues(blocking.Distinct().ToList(), warnings.Distinct().ToList(), numbered);
+    }
+
+    void UpdateDialog()
+    {
+        var o = Current();
+        var (blocking, warnings, numbered) = Check(project, o);
+        string first = numbered && blocking.Count == 0 ? Numbering.At(o.Start, 0) : "", last = numbered && blocking.Count == 0 ? Numbering.At(o.Start, o.Quantity - 1) : "";
+        summary.Text = $"{o.Quantity} card{(o.Quantity == 1 ? "" : "s")} · {(o.Sides.Length == 1 ? "front only" : "front and back")}" +
+                       (first != "" ? $" · {first}{(o.Quantity > 1 ? $" → {last}" : "")}" : "");
+        readinessTitle.Text = $"{project.Width:0.##} × {project.Height:0.##} mm card";
+        readinessText.Text = blocking.Count > 0 ? string.Join(" · ", blocking) : warnings.Count > 0 ? "Review: " + string.Join(" · ", warnings) : "Ready to print.";
+        tips.SetToolTip(readinessText, readinessText.Text);
+        bool issues = blocking.Count + warnings.Count > 0;
+        readinessIssues = issues; readiness.Invalidate();
+        readinessTitle.ForeColor = readinessText.ForeColor = issues ? Theme.WarnText : Theme.Accent;
+        number.BackColor = numbered && Numbering.Parse(o.Start) == null ? (Theme.Dark ? Color.FromArgb(0x4a, 0x1f, 0x1f) : Color.FromArgb(0xff, 0xe1, 0xde)) : Theme.Input;
+        numberHint.Text = !numbered ? "This design has no card number, so the number is not used."
+            : Numbering.Parse(o.Start) != null ? $"Next after this print: {Numbering.At(o.Start, o.Quantity)}" : "Use letters followed by digits, e.g. JTG001";
+        numberHint.ForeColor = numbered && Numbering.Parse(o.Start) == null ? Theme.Danger : Theme.Muted;
+        printButton.Enabled = blocking.Count == 0;
+        printButton.Text = o.Quantity == 1 ? $"Print 1 card{(first != "" ? $" ({first})" : "")} →" : $"Print {o.Quantity} cards →";
+        var pc = settings.ThisPc;
+        bool direct = pc.Printer != "", installed = direct && installedPrinters.Contains(pc.Printer);
+        preferences.Enabled = installed;
+        printerNote.ForeColor = direct && !installed ? Theme.Danger : Theme.Muted;
+        printerNote.Text = !direct
+            ? "The Windows print dialog opens each time: choose the card printer there, and turn on two-sided printing in its Preferences for front and back. Choose a printer above to print straight to it."
+            : !installed ? $"\"{pc.Printer}\" is not installed on this computer. Choose the card printer again."
+            : $"Cards go straight to this printer, without the Windows print dialog. Preferences: {CardPrinter.Describe(TargetFor(settings, project).Preferences)}" +
+              (o.Sides.Length == 2 ? " — for front and back, turn on two-sided printing there." : ".") + " Position moves the card if it prints off-centre (minus: left / up).";
+        if (direct) summary.Text += $" · {pc.Printer}";
+        settings.NextCardNumber = o.Start;
+        settings.PrintBothSides = o.Sides.Length == 2;
+        settings.PrintColor = o.Color switch { CardRenderer.ColorMode.Extra => "extra", CardRenderer.ColorMode.Standard => "standard", _ => "vivid" };
+        previewTimer.Stop();
+        previewTimer.Start();
+    }
+
+    /// <summary>The first card (and the last of a run), drawn exactly as they will print.</summary>
+    void DrawPreviews()
+    {
+        var o = Current();
+        var (blocking, _, numbered) = Check(project, o);
+        preview.SuspendLayout();
+        foreach (Control c in preview.Controls.Cast<Control>().ToList()) c.Dispose();
+        preview.Controls.Clear();
+        foreach (var img in previewImages) img.Dispose();
+        previewImages.Clear();
+        if (blocking.Count == 0)
+        {
+            var positions = o.Quantity > 1 ? new[] { 0, o.Quantity - 1 } : new[] { 0 };
+            int cellW = Dpi.S(o.Sides.Length == 1 && positions.Length == 1 ? 520 : 380);   // drawn after the window was scaled: screen pixels
+            foreach (int index in positions)
+            {
+                string no = numbered ? Numbering.At(o.Start, index) : "";
+                var card = new Panel { Width = preview.ClientSize.Width - Dpi.S(24), Height = 10, Margin = new Padding(0, 0, 0, Dpi.S(10)), BackColor = Color.Transparent };
+                card.Controls.Add(new Caption($"Card {index + 1} of {o.Quantity}{(no != "" ? $" · {no}" : "")}", Theme.SmallBold).At(0, 0));
+                int x = 0, h = 0;
+                foreach (int side in o.Sides)
+                {
+                    try
+                    {
+                        var bmp = CardRenderer.RenderSide(project, side, 150, no, o.Color);
+                        previewImages.Add(bmp);
+                        int w = cellW, ph = (int)Math.Round(w * project.Height / project.Width);
+                        int maxH = Math.Min(Dpi.S(300), preview.ClientSize.Height - Dpi.S(60));
+                        if (ph > maxH) { ph = maxH; w = (int)Math.Round(ph * project.Width / project.Height); }
+                        var pic = new PictureBox { Image = bmp, SizeMode = PictureBoxSizeMode.Zoom, Location = new Point(x, Dpi.S(20)), Size = new Size(w, ph), BorderStyle = BorderStyle.FixedSingle };
+                        card.Controls.Add(pic);
+                        card.Controls.Add(new Caption(side == 0 ? "front" : "back", Theme.Small, Caption.Kind.Muted).At(x, Dpi.S(22) + ph));
+                        x += w + Dpi.S(16); h = Math.Max(h, ph);
+                    }
+                    catch (Exception ex) { card.Controls.Add(new Caption("Could not draw the preview: " + ex.Message, Theme.Small, Caption.Kind.Danger).At(x, Dpi.S(22))); h = Math.Max(h, Dpi.S(20)); }
+                }
+                card.Height = Dpi.S(20) + h + Dpi.S(22);
+                preview.Controls.Add(card);
+            }
+        }
+        preview.ResumeLayout();
+        Theme.Apply(preview);
+    }
+
+    bool printing;
+
+    /// <summary>Where cards go: this computer's printer (straight there) or the Windows print dialog.</summary>
+    public static CardPrinter.Target TargetFor(Settings settings, Project project)
+    {
+        var pc = settings.ThisPc;
+        byte[] prefs = null;
+        try { if (!string.IsNullOrEmpty(pc.Preferences)) prefs = Convert.FromBase64String(pc.Preferences); } catch { }
+        return new CardPrinter.Target
+        {
+            Printer = pc.Printer, OffsetX = pc.OffsetX, OffsetY = pc.OffsetY, Preferences = prefs,
+            CardWidthMm = project.Width, CardHeightMm = project.Height,
+        };
+    }
+
+    void EditPreferences()
+    {
+        var pc = settings.ThisPc;
+        if (pc.Printer == "") { Msg.Info(this, "Choose the card printer first. With \"Ask each time\", the printer's Preferences are in the Windows print dialog."); return; }
+        try
+        {
+            var current = TargetFor(settings, project).Preferences;
+            var edited = CardPrinter.EditPreferences(this, pc.Printer, current);
+            if (edited == null) return;
+            pc.Preferences = Convert.ToBase64String(edited);
+            settings.Save();
+            UpdateDialog();
+        }
+        catch (Exception ex) { Msg.Error(this, ex.Message); }
+    }
+
+    /// <summary>Runs a print job and reports problems; true when it printed.</summary>
+    bool Run(Func<CardPrinter.Result> job)
+    {
+        printing = true;
+        printButton.Enabled = false;
+        UseWaitCursor = true;
+        try { return job() == CardPrinter.Result.Printed; }
+        catch (UserError ex) { Msg.Error(this, ex.Message); return false; }
+        catch (Exception ex) { Msg.Error(this, "Printing failed: " + ex.Message); return false; }
+        finally
+        {
+            UseWaitCursor = false;
+            printing = false;
+            printButton.Enabled = true;
+        }
+    }
+
+    void PrintCards()
+    {
+        if (printing) return;
+        var o = Current();
+        var (blocking, _, numbered) = Check(project, o);
+        if (blocking.Count > 0) { Msg.Error(this, blocking[0]); return; }
+        var numbers = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : "").ToArray();
+        // Sides without a card number are the same on every card: draw them once (at the printer's resolution).
+        var same = o.Sides.ToDictionary(s => s, s => !Numbering.UsesCardNumber(project, new[] { s }));
+        var reused = new Dictionary<(int side, int dpi), Bitmap>();
+        int pagesPerCard = o.Sides.Length, count = o.Quantity * pagesPerCard;
+        Bitmap Page(int i, int dpi)
+        {
+            int card = i / pagesPerCard, side = o.Sides[i % pagesPerCard];
+            if (same[side])
+            {
+                if (!reused.TryGetValue((side, dpi), out var master)) reused[(side, dpi)] = master = CardRenderer.RenderSide(project, side, dpi, "", o.Color);
+                return new Bitmap(master);   // the printer disposes each page
+            }
+            return CardRenderer.RenderSide(project, side, dpi, numbers[card], o.Color);
+        }
+        string range = numbered ? (o.Quantity == 1 ? numbers[0] : $"{numbers[0]} → {numbers[^1]}") : "";
+        bool printed;
+        try { printed = Run(() => CardPrinter.Print(this, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, TargetFor(settings, project))); }
+        finally { foreach (var b in reused.Values) b.Dispose(); }
+        if (!printed) return;
+        if (numbered)
+        {
+            string nextRaw = Numbering.RawAt(o.Start, o.Quantity);
+            var answer = Msg.YesNo(this, $"Did {(o.Quantity == 1 ? "card" : $"all {o.Quantity} cards")} {range} print correctly?\n\n" +
+                $"Yes: the next card number becomes {Numbering.ExpandDates(nextRaw)}.\nNo: keep {numbers[0]} as the next number so {(o.Quantity == 1 ? "it" : "they")} can be printed again.");
+            if (answer == DialogResult.Yes) { number.Text = nextRaw; settings.NextCardNumber = nextRaw; }
+        }
+        settings.Save();
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    void PrintCalibration()
+    {
+        if (printing) return;
+        var front = Color.FromArgb(0xc4, 0x3e, 0x35); var back = Color.FromArgb(0x18, 0x7d, 0x75);
+        Run(() => CardPrinter.Print(this, 2, (i, dpi) => CardRenderer.Calibration(project, i == 0 ? "FRONT" : "BACK", i == 0 ? front : back, dpi),
+            "Card Studio alignment test", false, TargetFor(settings, project)));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { previewTimer.Dispose(); tips.Dispose(); foreach (var img in previewImages) img.Dispose(); }
+        base.Dispose(disposing);
+    }
+}

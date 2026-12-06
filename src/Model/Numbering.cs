@@ -1,0 +1,84 @@
+using System.Numerics;
+using System.Text.RegularExpressions;
+
+namespace CardStudio.Model;
+
+/// <summary>
+/// Card numbers and placeholders. A card number is typed once, e.g. JTG001: its last group of digits counts up
+/// and keeps its zero padding (JTG001, JTG002 … JTG999, JTG1000). Placeholders: {{CardNo}} and the date of
+/// printing, {{Year}}, {{YY}}, {{Month}}, {{Day}} and {{Today}}. Placeholder names ignore case, spaces and
+/// punctuation, so {{Card No}} and {{card_no}} work too.
+/// </summary>
+public static class Numbering
+{
+    public const int MaxQuantity = 500;
+    static readonly Regex Token = new(@"\{\{\s*([^}]+?)\s*\}\}", RegexOptions.Compiled);
+    static readonly Regex NumberShape = new(@"^(.*?)(\d+)(\D*)$", RegexOptions.Compiled | RegexOptions.Singleline);
+
+    static string Key(string name) => new string(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+    static string DateToken(string key, DateTime d) => key switch
+    {
+        "year" => d.Year.ToString("0000"),
+        "yy" => (d.Year % 100).ToString("00"),
+        "month" => d.Month.ToString("00"),
+        "day" => d.Day.ToString("00"),
+        "today" => d.ToShortDateString(),
+        _ => null,
+    };
+
+    public static string ExpandDates(string text, DateTime? now = null)
+    {
+        var d = now ?? DateTime.Now;
+        return Token.Replace(text ?? "", m => DateToken(Key(m.Groups[1].Value), d) ?? m.Value);
+    }
+
+    public record Parts(string Prefix, string Digits, string Suffix);
+    public static Parts Parse(string text)
+    {
+        var value = (text ?? "").Trim();
+        if (value.Length > 40) return null;
+        var m = NumberShape.Match(value);
+        return m.Success ? new Parts(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value) : null;
+    }
+
+    /// <summary>The number <paramref name="offset"/> places after <paramref name="start"/>, placeholders kept.</summary>
+    public static string RawAt(string start, long offset)
+    {
+        var p = Parse(start);
+        if (p == null) return "";
+        return p.Prefix + (BigInteger.Parse(p.Digits) + offset).ToString().PadLeft(p.Digits.Length, '0') + p.Suffix;
+    }
+    public static string At(string start, long offset) => ExpandDates(RawAt(start, offset));
+
+    public static bool HasCardNoToken(string text) => Token.Matches(text ?? "").Any(m => Key(m.Groups[1].Value) == "cardno");
+
+    /// <summary>A side uses card numbers if it has a No. element or {{CardNo}} anywhere.</summary>
+    public static bool UsesCardNumber(Project p, IEnumerable<int> sides) =>
+        sides.Any(side => p.Elements[side].Any(e => e.Type == "number" || HasCardNoToken(e.Text)));
+
+    public static string Fill(string value, string cardNo, DateTime? now = null)
+    {
+        var d = now ?? DateTime.Now;
+        return Token.Replace(value ?? "", m =>
+        {
+            var key = Key(m.Groups[1].Value);
+            if (key == "cardno") return string.IsNullOrEmpty(cardNo) ? m.Value : cardNo;
+            return DateToken(key, d) ?? m.Value;
+        });
+    }
+
+    /// <summary>What an element shows on a printed card. A No. element always shows the card number, even if its
+    /// text was typed over with a fixed value.</summary>
+    public static string ElementValue(Element e, string cardNo)
+    {
+        if (e.Type == "number" && !HasCardNoToken(e.Text)) return cardNo ?? "";
+        return Fill(e.Text, cardNo);
+    }
+
+    public static string UnfilledToken(string value)
+    {
+        var m = Token.Match(value ?? "");
+        return m.Success ? m.Value : null;
+    }
+}

@@ -1,0 +1,399 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using CardStudio.Model;
+
+namespace CardStudio.Render;
+
+/// <summary>
+/// Draws a card side. The editor, the print preview and the printer all use this code, so what is on screen is
+/// what prints. Text follows the web version's layout: wrap at spaces, line height 1.2, start at the top, clip
+/// to the box.
+/// </summary>
+public static class CardRenderer
+{
+    public enum Purpose { Editor, Print }
+
+    /// <summary>Draws side <paramref name="side"/> into the rectangle (0, 0, width, height) of the graphics'
+    /// current transform. <paramref name="valueOf"/> gives the text each element shows.</summary>
+    public static void Draw(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose)
+    {
+        var canvas = Card.CanvasSize(p);
+        float sx = width / (float)Card.W, sy = height / (float)Card.H, px = width / canvas.Width;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;   // no grid fitting: the same layout at every size
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        var full = new RectangleF(0, 0, width, height);
+        g.FillRectangle(Brushes.White, full);
+        var bgUrl = p.BackgroundImage(side);
+        if (bgUrl != null)
+        {
+            var img = purpose == Purpose.Print ? Images.ForPrint(bgUrl) : Images.ForScreen(bgUrl);
+            if (img != null) DrawFitted(g, img, full, p.BackgroundFit[side], 1);
+        }
+        else
+        {
+            using var b = new SolidBrush(Colors.Parse(p.Background[side], Color.White));
+            g.FillRectangle(b, full);
+        }
+        foreach (var el in p.Elements[side])
+        {
+            var state = g.Save();
+            try { DrawElement(g, el, valueOf(el), sx, sy, px, purpose); }
+            finally { g.Restore(state); }
+        }
+    }
+
+    /// <summary>Moves the graphics to the element's centre and turns it by its angle; returns the element box
+    /// around that centre.</summary>
+    public static RectangleF EnterElement(Graphics g, Element el, float sx, float sy)
+    {
+        float w = (float)el.W * sx, h = (float)el.H * sy;
+        g.TranslateTransform((float)el.X * sx + w / 2, (float)el.Y * sy + h / 2);
+        g.RotateTransform((float)el.Angle);
+        return new RectangleF(-w / 2, -h / 2, w, h);
+    }
+
+    static void DrawElement(Graphics g, Element el, string value, float sx, float sy, float px, Purpose purpose)
+    {
+        var r = EnterElement(g, el, sx, sy);
+        int alpha = (int)Math.Round(Math.Clamp(el.Opacity, 0, 1) * 255);
+        if (alpha == 0) return;
+        bool editor = purpose == Purpose.Editor;
+        switch (el.Type)
+        {
+            case "shape":
+                using (var path = ShapePath(el, r, (float)el.Radius * px))
+                using (var b = new SolidBrush(Color.FromArgb(alpha, Colors.Parse(el.Fill, Color.FromArgb(0xdf, 0xf0, 0xe9)))))
+                    g.FillPath(b, path);
+                break;
+            case "image":
+                g.SetClip(r, CombineMode.Intersect);
+                var img = editor ? Images.ForScreen(el.Src) : Images.ForPrint(el.Src);
+                if (img != null) DrawFitted(g, img, r, el.Fit, el.Opacity);
+                else if (editor) Placeholder(g, r, "Picture can't be shown");
+                break;
+            case "text":
+            case "number":
+                g.SetClip(r, CombineMode.Intersect);
+                DrawText(g, el, value, r, (float)el.Size * px, alpha);
+                break;
+            case "qr":
+                g.SetClip(r, CombineMode.Intersect);
+                if (!DrawQr(g, value, r, alpha, !editor) && editor) Placeholder(g, r, "QR content is too long");
+                break;
+            case "barcode":
+                g.SetClip(r, CombineMode.Intersect);
+                if (!DrawBarcode(g, value, r, alpha, !editor) && editor) Placeholder(g, r, "Barcode: letters, digits or symbols (max 80)");
+                break;
+        }
+    }
+
+    static void Placeholder(Graphics g, RectangleF r, string text)
+    {
+        using var b = new SolidBrush(Color.FromArgb(0xfb, 0xee, 0xec));
+        g.FillRectangle(b, r);
+        using var f = new Font("Segoe UI", Math.Max(6f, Math.Min(11f, r.Height / 4)), GraphicsUnit.Pixel);
+        using var t = new SolidBrush(Color.FromArgb(0xa6, 0x55, 0x55));
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(text, f, t, r, sf);
+    }
+
+    public static void DrawFitted(Graphics g, Image img, RectangleF box, string fit, double opacity)
+    {
+        float scale = fit == "contain" ? Math.Min(box.Width / img.Width, box.Height / img.Height) : Math.Max(box.Width / img.Width, box.Height / img.Height);
+        float dw = img.Width * scale, dh = img.Height * scale;
+        var dest = new RectangleF(box.X + (box.Width - dw) / 2, box.Y + (box.Height - dh) / 2, dw, dh);
+        var state = g.Save();
+        g.SetClip(box, CombineMode.Intersect);
+        using var attrs = new ImageAttributes();
+        attrs.SetWrapMode(WrapMode.TileFlipXY);   // no pale fringe at the edges
+        if (opacity < 1) attrs.SetColorMatrix(new ColorMatrix { Matrix33 = (float)Math.Max(0, opacity) });
+        var pts = new[] { dest.Location, new PointF(dest.Right, dest.Top), new PointF(dest.Left, dest.Bottom) };
+        g.DrawImage(img, pts, new RectangleF(0, 0, img.Width, img.Height), GraphicsUnit.Pixel, attrs);
+        g.Restore(state);
+    }
+
+    // Corner points in percent of the box, as the web version's CSS clip paths.
+    static readonly Dictionary<string, float[]> Polygons = new()
+    {
+        ["triangle"] = new float[] { 50, 0, 0, 100, 100, 100 },
+        ["diamond"] = new float[] { 50, 0, 100, 50, 50, 100, 0, 50 },
+        ["pentagon"] = new float[] { 50, 0, 100, 38, 81, 100, 19, 100, 0, 38 },
+        ["hexagon"] = new float[] { 25, 0, 75, 0, 100, 50, 75, 100, 25, 100, 0, 50 },
+        ["star"] = new float[] { 50, 0, 61, 36, 98, 36, 68, 58, 79, 94, 50, 72, 21, 94, 32, 58, 2, 36, 39, 36 },
+    };
+
+    public static GraphicsPath ShapePath(Element el, RectangleF r, float radius)
+    {
+        var path = new GraphicsPath();
+        if (el.ShapeKind != null && Polygons.TryGetValue(el.ShapeKind, out var pts))
+        {
+            var points = new PointF[pts.Length / 2];
+            for (int i = 0; i < points.Length; i++) points[i] = new PointF(r.X + pts[2 * i] / 100 * r.Width, r.Y + pts[2 * i + 1] / 100 * r.Height);
+            path.AddPolygon(points);
+        }
+        else if (el.ShapeKind == "ellipse") path.AddEllipse(r);
+        else if (el.ShapeKind == "roundRect")
+        {
+            float rad = Math.Min(radius <= 0 ? 12 : radius, Math.Min(r.Width, r.Height) / 2), d = rad * 2;
+            if (d <= 0.01f) path.AddRectangle(r);
+            else
+            {
+                path.AddArc(r.X, r.Y, d, d, 180, 90);
+                path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                path.CloseFigure();
+            }
+        }
+        else path.AddRectangle(r);
+        return path;
+    }
+
+    static readonly StringFormat Typographic = MakeFormat();
+    static StringFormat MakeFormat()
+    {
+        var f = (StringFormat)StringFormat.GenericTypographic.Clone();
+        f.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+        return f;
+    }
+
+    public static float Measure(Graphics g, string text, Font font) =>
+        string.IsNullOrEmpty(text) ? 0 : g.MeasureString(text, font, PointF.Empty, Typographic).Width;
+
+    record Line(string Text, bool Last);
+
+    /// <summary>Breaks text into lines the way the editor wraps it: at spaces, keeping line breaks.</summary>
+    static List<Line> Wrap(Graphics g, string value, Font font, float width)
+    {
+        var lines = new List<Line>();
+        foreach (var paragraph in (value ?? "").Replace("\r\n", "\n").Split('\n'))
+        {
+            var tokens = System.Text.RegularExpressions.Regex.Split(paragraph, @"(\s+)").Where(t => t != "").ToList();
+            string line = "";
+            foreach (var token in tokens)
+            {
+                var test = line + token;
+                if (line.Trim().Length > 0 && Measure(g, test.TrimEnd(), font) > width + 0.5f)
+                {
+                    lines.Add(new Line(line, false));
+                    line = string.IsNullOrWhiteSpace(token) ? "" : token;
+                }
+                else line = test;
+            }
+            lines.Add(new Line(line, true));
+        }
+        return lines;
+    }
+
+    static void DrawText(Graphics g, Element el, string value, RectangleF r, float fontPx, int alpha)
+    {
+        var font = Fonts.Get(el.Font, el.DrawWeight, el.Italic, fontPx, out bool slant);
+        var (ascent, descent) = Fonts.Metrics(font);
+        float lineHeight = fontPx * 1.2f, thickness = Math.Max(fontPx / 14f, 0.6f);
+        using var brush = new SolidBrush(Color.FromArgb(alpha, Colors.Parse(el.Color, Color.FromArgb(0x17, 0x22, 0x24))));
+        var lines = Wrap(g, value, font, r.Width);
+        for (int i = 0; i < lines.Count; i++)
+        {
+            float baseline = r.Y + i * lineHeight + (lineHeight - (ascent + descent)) / 2 + ascent;
+            if (baseline - ascent > r.Bottom) break;
+            string text = lines[i].Text.TrimEnd();
+            float width = Measure(g, text, font), startX = r.X, lineWidth = width;
+            bool justify = el.Align == "justify" && !lines[i].Last && text.Contains(' ');
+            if (justify)
+            {
+                var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                float gap = (r.Width - words.Sum(w => Measure(g, w, font))) / Math.Max(1, words.Length - 1), cursor = r.X;
+                foreach (var word in words) { DrawRun(g, word, font, brush, cursor, baseline, ascent, slant); cursor += Measure(g, word, font) + gap; }
+                lineWidth = r.Width;
+            }
+            else
+            {
+                if (el.Align == "center") startX = r.X + (r.Width - width) / 2;
+                else if (el.Align == "right") startX = r.Right - width;
+                DrawRun(g, text, font, brush, startX, baseline, ascent, slant);
+            }
+            if (el.Underline) g.FillRectangle(brush, startX, baseline + fontPx * 0.1f, lineWidth, thickness);
+            if (el.Strike) g.FillRectangle(brush, startX, baseline - fontPx * 0.3f, lineWidth, thickness);
+        }
+    }
+
+    static void DrawRun(Graphics g, string text, Font font, Brush brush, float x, float baseline, float ascent, bool slant)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (!slant) { g.DrawString(text, font, brush, x, baseline - ascent, Typographic); return; }
+        var state = g.Save();
+        g.TranslateTransform(x, baseline);
+        using (var shear = new Matrix(1, 0, -0.2f, 1, 0, 0)) g.MultiplyTransform(shear);
+        g.DrawString(text, font, brush, 0, -ascent, Typographic);
+        g.Restore(state);
+    }
+
+    /// <summary>
+    /// The offset that turns a coordinate in the current (unturned, unscaled) frame into a whole device pixel, or
+    /// null when the frame is turned or scaled (then nothing can be snapped). Used when printing, so every QR and
+    /// barcode module covers a whole number of printer dots, as TeamWork prints its tags.
+    /// </summary>
+    static PointF? PixelGrid(Graphics g)
+    {
+        using var m = g.Transform;
+        var e = m.Elements;
+        if (Math.Abs(e[0] - 1) > 1e-4 || Math.Abs(e[3] - 1) > 1e-4 || Math.Abs(e[1]) > 1e-4 || Math.Abs(e[2]) > 1e-4) return null;
+        return new PointF(e[4], e[5]);
+    }
+    static float SnapTo(float v, float offset) => (float)Math.Round(v + offset) - offset;
+
+    static bool DrawQr(Graphics g, string value, RectangleF r, int alpha, bool snap)
+    {
+        var m = Qr.Modules(value);
+        if (m == null) return false;
+        float pad = r.Width * 0.05f, size = Math.Min(r.Width - 2 * pad, r.Height - 2 * pad);
+        if (size <= 0) return true;
+        int n = m.GetLength(0);
+        float cell = size / n;
+        var grid = snap ? PixelGrid(g) : null;
+        if (grid != null && cell >= 1) { cell = (float)Math.Floor(cell); size = cell * n; }   // whole dots per module
+        float left = r.X + (r.Width - size) / 2, top = r.Y + (r.Height - size) / 2;
+        if (grid != null) { left = SnapTo(left, grid.Value.X); top = SnapTo(top, grid.Value.Y); }
+        using var white = new SolidBrush(Color.FromArgb(alpha, Color.White));
+        using var black = new SolidBrush(Color.FromArgb(alpha, Color.Black));
+        var mode = g.SmoothingMode;
+        var offset = g.PixelOffsetMode;
+        g.SmoothingMode = SmoothingMode.None;   // no grey seams between modules
+        if (grid != null) g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.FillRectangle(white, left, top, size, size);
+        for (int row = 0; row < n; row++)
+            for (int c = 0; c < n; c++)
+            {
+                if (!m[row, c]) continue;
+                int run = 1;
+                while (c + run < n && m[row, c + run]) run++;   // one rectangle per run of dark modules
+                g.FillRectangle(black, left + c * cell, top + row * cell, cell * run, cell);
+                c += run - 1;
+            }
+        g.SmoothingMode = mode;
+        g.PixelOffsetMode = offset;
+        return true;
+    }
+
+    public static bool CanEncodeBarcode(string value) => Code128.Widths(value) != null;
+
+    static bool DrawBarcode(Graphics g, string value, RectangleF r, int alpha, bool snap)
+    {
+        var widths = Code128.Widths(value);
+        if (widths == null) return false;
+        int modules = widths.Sum() + 2 * Code128.QuietZone;
+        float unit = r.Width / modules, cursor = r.X + Code128.QuietZone * unit;
+        var grid = snap ? PixelGrid(g) : null;
+        if (grid != null && unit >= 1)
+        {
+            // whole dots per module, centred in the box (the quiet zones take what is left)
+            unit = (float)Math.Floor(unit);
+            cursor = SnapTo(r.X + (r.Width - (modules - 2 * Code128.QuietZone) * unit) / 2, grid.Value.X);
+        }
+        using var white = new SolidBrush(Color.FromArgb(alpha, Color.White));
+        using var black = new SolidBrush(Color.FromArgb(alpha, Color.Black));
+        var mode = g.SmoothingMode;
+        var offset = g.PixelOffsetMode;
+        g.SmoothingMode = SmoothingMode.None;
+        if (grid != null) g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.FillRectangle(white, r);
+        for (int i = 0; i < widths.Count; i++)
+        {
+            if (i % 2 == 0) g.FillRectangle(black, cursor, r.Y, widths[i] * unit, r.Height);
+            cursor += widths[i] * unit;
+        }
+        g.SmoothingMode = mode;
+        g.PixelOffsetMode = offset;
+        return true;
+    }
+
+    // ── Pictures for printing ──
+
+    /// <summary>Colour settings for dye-sublimation card printers, which print paler than a screen shows.</summary>
+    public enum ColorMode { Vivid, Extra, Standard }
+
+    /// <summary>A side drawn at <paramref name="dpi"/> on white, with the print colour finish.</summary>
+    public static Bitmap RenderSide(Project p, int side, int dpi, string cardNo, ColorMode color)
+    {
+        int w = Math.Max(1, (int)Math.Round(p.Width / 25.4 * dpi)), h = Math.Max(1, (int)Math.Round(p.Height / 25.4 * dpi));
+        var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+        bmp.SetResolution(dpi, dpi);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.White);
+            Draw(g, p, side, w, h, el => Numbering.ElementValue(el, cardNo), Purpose.Print);
+        }
+        FinishForPrint(bmp, color);
+        return bmp;
+    }
+
+    /// <summary>
+    /// Vivid strengthens colours and slightly deepens mid-tones; Extra vivid does more of both. Hues are kept (each
+    /// colour is stretched away from its own grey). Near-black pixels become pure black, which card printer
+    /// drivers can print with the sharp black (K) ribbon panel.
+    /// </summary>
+    public static unsafe void FinishForPrint(Bitmap bmp, ColorMode color)
+    {
+        (double sat, double gamma)? boost = color switch { ColorMode.Vivid => (1.3, 1.1), ColorMode.Extra => (1.55, 1.25), _ => null };
+        var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+        try
+        {
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                byte* row = (byte*)data.Scan0 + y * data.Stride;
+                for (int x = 0; x < bmp.Width; x++)
+                {
+                    byte* px = row + x * 3;   // B, G, R
+                    int b = px[0], gr = px[1], r = px[2];
+                    if (r < 48 && gr < 48 && b < 48) { px[0] = px[1] = px[2] = 0; continue; }
+                    if (boost == null || (r == 255 && gr == 255 && b == 255)) continue;
+                    double rf = r / 255.0, gf = gr / 255.0, bf = b / 255.0, L = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+                    double f = L > 0 ? Math.Pow(L, boost.Value.gamma) / L : 1, k = boost.Value.sat;
+                    px[2] = Clamp((L + (rf - L) * k) * f);
+                    px[1] = Clamp((L + (gf - L) * k) * f);
+                    px[0] = Clamp((L + (bf - L) * k) * f);
+                }
+            }
+        }
+        finally { bmp.UnlockBits(data); }
+    }
+    static byte Clamp(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);
+
+    /// <summary>Alignment test: corner and centre targets, drawn at 300 DPI like the cards.</summary>
+    public static Bitmap Calibration(Project p, string label, Color color, int dpi = 300)
+    {
+
+        int w = (int)Math.Round(p.Width / 25.4 * dpi), h = (int)Math.Round(p.Height / 25.4 * dpi);
+        float mm = dpi / 25.4f;
+        var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+        bmp.SetResolution(dpi, dpi);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(Color.White);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        void Target(float xPct, float yPct, Color c)
+        {
+            float x = xPct / 100 * w, y = yPct / 100 * h, rad = 3.5f * mm;
+            using var pen = new Pen(c, 0.3f * mm);
+            g.DrawEllipse(pen, x - rad, y - rad, rad * 2, rad * 2);
+            g.DrawLine(pen, x - rad * .6f, y, x + rad * .6f, y);
+            g.DrawLine(pen, x, y - rad * .6f, x, y + rad * .6f);
+        }
+        var ink = Color.FromArgb(0x11, 0x11, 0x11);
+        foreach (var (x, y) in new[] { (8f, 15f), (92f, 15f), (8f, 85f), (92f, 85f) }) Target(x, y, ink);
+        Target(50, 50, color);
+        using var inkBrush = new SolidBrush(ink);
+        using var colorBrush = new SolidBrush(color);
+        using (var f = new Font("Arial", 3 * mm, FontStyle.Bold, GraphicsUnit.Pixel)) g.DrawString($"{label} · DUPLEX ALIGNMENT TEST", f, inkBrush, 5 * mm, 5 * mm);
+        using (var f = new Font("Arial", 2 * mm, GraphicsUnit.Pixel))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Far })
+            g.DrawString($"{p.Width:0.##} × {p.Height:0.##} mm · 100% scale", f, inkBrush, w - 5 * mm, h - 5 * mm, sf);
+        using (var f = new Font("Arial", 2.5f * mm, GraphicsUnit.Pixel))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center })
+            g.DrawString($"CENTER {label}", f, colorBrush, w / 2f, h / 2f + 5 * mm, sf);
+        return bmp;
+    }
+}
