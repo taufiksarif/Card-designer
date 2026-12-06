@@ -9,15 +9,23 @@ public static class Templates
 
     public static readonly Builtin[] All =
     {
-        new("Jumper Tag",
-            "Front with a purple-to-orange side bar, title, contact text and serial number; back with the jumper safety rules and illustration. All text can be edited, moved and resized.",
-            JumperTag),
+        new("Sample",
+            "A blank CR80 card with a purple-to-orange side bar on the front and an empty back, ready for your own text, pictures and codes.",
+            Sample),
     };
 
     static Element Text(string id, string name, string value, double x, double y, double w, double h, double size, bool? bold = false, double weight = 400, string color = "#000000") =>
         new() { Id = id, Type = "text", Name = name, Text = value, X = x, Y = y, W = w, H = h, Size = size, Bold = bold, Weight = weight, Color = color };
 
-    static Project JumperTag()
+    static Project Sample()
+    {
+        var p = new Project { Name = "Sample", Width = 85.6, Height = 54 };
+        p.SetBackgroundImage(0, Images.FromResource("templates.jumper-tag-front.png"));
+        return p;
+    }
+
+    /// <summary>The earlier built-in Jumper Tag design. The self-test uses it to check that the web version's files open the same.</summary>
+    internal static Project JumperTagForTests()
     {
         var p = new Project { Name = "Jumper Tag", Width = 85.6, Height = 54 };
         p.SetBackgroundImage(0, Images.FromResource("templates.jumper-tag-front.png"));

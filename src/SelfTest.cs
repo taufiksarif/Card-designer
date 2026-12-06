@@ -53,8 +53,11 @@ static class SelfTest
         if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
 
         // ── Model and file format ──
-        var jumper = Templates.All[0].Create();
-        Check(jumper.Elements[0].Count == 4 && jumper.Elements[1].Count == 3, "built-in template has 4 front and 3 back items");
+        var jumper = Templates.JumperTagForTests();
+        Check(jumper.Elements[0].Count == 4 && jumper.Elements[1].Count == 3, "the Jumper Tag test design has 4 front and 3 back items");
+        var sample = Templates.All[0].Create();
+        Check(Templates.All.Length == 1 && Templates.All[0].Name == "Sample" && sample.Name == "Sample", "the built-in template is called Sample");
+        Check(sample.Elements[0].Count == 0 && sample.Elements[1].Count == 0 && sample.BackgroundImage(0) != null && sample.BackgroundImage(1) == null, "Sample has no text on either side, only the front side bar");
         var json = ProjectFile.ToJson(jumper);
         var back = ProjectFile.Parse(json, out int skipped);
         Check(skipped == 0 && back.Elements[0].Count == 4 && back.BackgroundImage(0) == jumper.BackgroundImage(0), "project round-trips through JSON");
@@ -472,7 +475,7 @@ static class SelfTest
         foreach (var mode in new[] { Theme.Mode.Light, Theme.Mode.Dark, Theme.Mode.Sunrise, Theme.Mode.Sunset })
         {
             Theme.Init(mode); bool dark = mode != Theme.Mode.Light; string tag = mode == Theme.Mode.Light ? "" : "-" + mode.ToString().ToLowerInvariant();
-            Storage.SaveCurrent(Templates.All[0].Create());
+            Storage.SaveCurrent(Templates.JumperTagForTests());
             using var main = new MainForm(settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0), WindowState = FormWindowState.Normal, Size = Dpi.S(new Size(1366, 728)) };
             main.LoadStartDesign();
             main.Show();
@@ -634,7 +637,7 @@ static class SelfTest
         Directory.CreateDirectory(dir);
         Storage.OverrideDir = Path.Combine(dir, "data");
         if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
-        Storage.SaveCurrent(Templates.All[0].Create());
+        Storage.SaveCurrent(Templates.JumperTagForTests());
         var settings = new Settings();
         using var main = new MainForm(settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0), WindowState = FormWindowState.Normal, Size = Dpi.S(new Size(1366, 728)) };
         main.LoadStartDesign();
@@ -813,7 +816,7 @@ static class SelfTest
         Check(typing != null && a1.Text == "Typed on the card" && canvas.IsTyping, "double-click text to type on the card");
         canvas.EndInlineEdit();
         // framing a picture
-        var framed = new Element { Type = "image", Src = Templates.All[0].Create().BackgroundImage(0), X = 300, Y = 100, W = 120, H = 120, Fit = "cover" };
+        var framed = new Element { Type = "image", Src = Templates.JumperTagForTests().BackgroundImage(0), X = 300, Y = 100, W = 120, H = 120, Fit = "cover" };
         canvas.Project.Elements[0].Add(framed); canvas.DesignChanged(); Application.DoEvents();
         canvas.BeginCrop(framed); Application.DoEvents();
         var fc = canvas.PointOf(framed);
@@ -922,10 +925,10 @@ static class SelfTest
 
     // ── Bench: speed of dragging, printing, preview and autosave on a busy design ──
 
-    /// <summary>A busy card: the Jumper Tag, two large photos, many text items, QR codes and a barcode.</summary>
+    /// <summary>A busy card: the Jumper Tag test design, two large photos, many text items, QR codes and a barcode.</summary>
     static Project BusyDesign(string dir)
     {
-        var p = Templates.All[0].Create();
+        var p = Templates.JumperTagForTests();
         string Photo(int seed)
         {
             using var b = new Bitmap(4000, 3000);
@@ -1086,7 +1089,7 @@ static class SelfTest
         Directory.CreateDirectory(dir);
         Storage.OverrideDir = Path.Combine(dir, "data");
         if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
-        Storage.SaveCurrent(Templates.All[0].Create());
+        Storage.SaveCurrent(Templates.JumperTagForTests());
         using var main = new MainForm(new Settings()) { StartPosition = FormStartPosition.Manual, Location = new Point(0, 0), WindowState = FormWindowState.Normal, Size = Dpi.S(new Size(1366, 728)) };
         main.LoadStartDesign();
         main.Show();

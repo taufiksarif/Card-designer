@@ -115,7 +115,7 @@ Pictures can be PNG, JPEG, BMP, GIF or TIFF. Photos taken sideways are turned up
 
 ## Templates
 
-Choose **Templates** to see every built-in and saved template as a picture of its card, and load one, such as **Jumper Tag** (a CR80 jumper tag with a purple-to-orange side bar, title, contact text and serial number on the front, and the jumper safety rules on the back), or to save the current design as a template. Saved templates go into `Card Studio Data\Templates` unless you choose another folder (for example a shared folder). The Jumper Tag's 1011 × 638 px background pictures are `templates/jumper-tag-front.png` and `-back.png`, embedded in the exe; its layout is in `src/Model/Templates.cs`.
+Choose **Templates** to see every built-in and saved template as a picture of its card, and load one, such as **Sample** (a blank CR80 card with a purple-to-orange side bar on the front and an empty back), or to save the current design as a template. Saved templates go into `Card Studio Data\Templates` unless you choose another folder (for example a shared folder). Sample's 1011 × 638 px side-bar picture is `templates/jumper-tag-front.png`, embedded in the exe; built-in templates are in `src/Model/Templates.cs`. The earlier Jumper Tag design is kept there for the self-test only.
 
 ## Print cards
 
