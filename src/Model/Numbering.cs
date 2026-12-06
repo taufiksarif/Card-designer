@@ -57,23 +57,29 @@ public static class Numbering
     public static bool UsesCardNumber(Project p, IEnumerable<int> sides) =>
         sides.Any(side => p.Elements[side].Any(e => e.Type == "number" || HasCardNoToken(e.Text)));
 
-    public static string Fill(string value, string cardNo, DateTime? now = null)
+    /// <param name="column">A data merge row's value for a placeholder name, or null (a spreadsheet column wins over a
+    /// date placeholder of the same name).</param>
+    public static string Fill(string value, string cardNo, DateTime? now = null, Func<string, string> column = null)
     {
         var d = now ?? DateTime.Now;
         return Token.Replace(value ?? "", m =>
         {
             var key = Key(m.Groups[1].Value);
             if (key == "cardno") return string.IsNullOrEmpty(cardNo) ? m.Value : cardNo;
+            if (column?.Invoke(m.Groups[1].Value) is { } v) return v;
             return DateToken(key, d) ?? m.Value;
         });
     }
 
+    /// <summary>The placeholder names in a text, e.g. "Name" for {{Name}}.</summary>
+    public static IEnumerable<string> Tokens(string text) => Token.Matches(text ?? "").Select(m => m.Groups[1].Value);
+
     /// <summary>What an element shows on a printed card. A No. element always shows the card number, even if its
     /// text was typed over with a fixed value.</summary>
-    public static string ElementValue(Element e, string cardNo)
+    public static string ElementValue(Element e, string cardNo, Func<string, string> column = null)
     {
         if (e.Type == "number" && !HasCardNoToken(e.Text)) return cardNo ?? "";
-        return Fill(e.Text, cardNo);
+        return Fill(e.Text, cardNo, null, column);
     }
 
     public static string UnfilledToken(string value)

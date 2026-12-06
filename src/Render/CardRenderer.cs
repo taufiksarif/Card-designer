@@ -16,10 +16,10 @@ public static class CardRenderer
 
     /// <summary>Draws side <paramref name="side"/> into the rectangle (0, 0, width, height) of the graphics'
     /// current transform. <paramref name="valueOf"/> gives the text each element shows.</summary>
-    public static void Draw(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose)
+    public static void Draw(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose, Func<Element, string> pictureOf = null)
     {
         DrawBackground(g, p, side, width, height, purpose);
-        DrawElements(g, p, side, width, height, valueOf, purpose, p.Elements[side]);
+        DrawElements(g, p, side, width, height, valueOf, purpose, p.Elements[side], pictureOf);
     }
 
     static void Prepare(Graphics g)
@@ -51,7 +51,8 @@ public static class CardRenderer
 
     /// <summary>Some of a side's elements, in the order given (the editor draws the layers under and over a dragged
     /// item once, then only the dragged item on each frame).</summary>
-    public static void DrawElements(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose, IEnumerable<Element> elements)
+    /// <param name="pictureOf">A picture to show instead of an item's own (data merge), or null.</param>
+    public static void DrawElements(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose, IEnumerable<Element> elements, Func<Element, string> pictureOf = null)
     {
         Prepare(g);
         var canvas = Card.CanvasSize(p);
@@ -59,7 +60,7 @@ public static class CardRenderer
         foreach (var el in elements)
         {
             var state = g.Save();
-            try { DrawElement(g, el, valueOf(el), sx, sy, px, purpose); }
+            try { DrawElement(g, el, valueOf(el), sx, sy, px, purpose, pictureOf?.Invoke(el)); }
             finally { g.Restore(state); }
         }
     }
@@ -74,7 +75,7 @@ public static class CardRenderer
         return new RectangleF(-w / 2, -h / 2, w, h);
     }
 
-    static void DrawElement(Graphics g, Element el, string value, float sx, float sy, float px, Purpose purpose)
+    static void DrawElement(Graphics g, Element el, string value, float sx, float sy, float px, Purpose purpose, string picture = null)
     {
         var r = EnterElement(g, el, sx, sy);
         int alpha = (int)Math.Round(Math.Clamp(el.Opacity, 0, 1) * 255);
@@ -84,14 +85,35 @@ public static class CardRenderer
         {
             case "shape":
                 using (var path = ShapePath(el, r, (float)el.Radius * px))
-                using (var b = new SolidBrush(Color.FromArgb(alpha, Colors.Parse(el.Fill, Color.FromArgb(0xdf, 0xf0, 0xe9)))))
+                {
+                    var c1 = Color.FromArgb(alpha, Colors.Parse(el.Fill, Color.FromArgb(0xdf, 0xf0, 0xe9)));
+                    using Brush b = el.Fill2 != null && r.Width > 0 && r.Height > 0
+                        ? new LinearGradientBrush(RectangleF.Inflate(r, 0.5f, 0.5f), c1, Color.FromArgb(alpha, Colors.Parse(el.Fill2, c1)), (float)el.GradientAngle)
+                        : new SolidBrush(c1);
                     g.FillPath(b, path);
+                    using var outline = Outline(el, px, alpha);
+                    if (outline != null) g.DrawPath(outline, path);
+                }
                 break;
             case "image":
-                g.SetClip(r, CombineMode.Intersect);
-                var img = editor ? Images.ForScreen(el.Src) : Images.ForPrint(el.Src);
-                if (img != null) DrawFitted(g, img, r, el.Fit, el.Opacity);
-                else if (editor) Placeholder(g, r, "Picture can't be shown");
+                {
+                    var src = picture ?? el.Src;
+                    var img = editor ? Images.ForScreen(src) : Images.ForPrint(src);
+                    using var frame = FramePath(el, r, px);
+                    var st = g.Save();
+                    g.SetClip(frame, CombineMode.Intersect);
+                    if (img != null) DrawFitted(g, img, r, el.Fit, el.Opacity, el.CropZoom, el.CropX, el.CropY);
+                    else if (editor) Placeholder(g, r, "Picture can't be shown");
+                    g.Restore(st);
+                    using var outline = Outline(el, px, alpha);
+                    if (outline != null)
+                    {
+                        // the border sits inside the frame, so none of it is cut off
+                        float inset = outline.Width / 2;
+                        using var inner = FramePath(el, RectangleF.Inflate(r, -inset, -inset), px);
+                        g.DrawPath(outline, inner);
+                    }
+                }
                 break;
             case "text":
             case "number":
@@ -109,6 +131,40 @@ public static class CardRenderer
         }
     }
 
+    /// <summary>The outline pen of a shape, text or picture frame, or null when it has none.</summary>
+    static Pen Outline(Element el, float px, int alpha)
+    {
+        if (el.Stroke == null || el.StrokeWidth <= 0) return null;
+        return new Pen(Color.FromArgb(alpha, Colors.Parse(el.Stroke, Color.Black)), (float)el.StrokeWidth * px) { LineJoin = LineJoin.Round };
+    }
+
+    /// <summary>A picture's frame: a rectangle, a rounded rectangle (Radius) or a circle (an ellipse in a non-square box).</summary>
+    public static GraphicsPath FramePath(Element el, RectangleF r, float px)
+    {
+        var path = new GraphicsPath();
+        if (el.Frame == "circle") path.AddEllipse(r);
+        else if (el.Frame == "rounded")
+        {
+            using var rounded = RoundRect(r, Math.Min((float)(el.Radius <= 0 ? 12 : el.Radius) * px, Math.Min(r.Width, r.Height) / 2));
+            path.AddPath(rounded, false);
+        }
+        else path.AddRectangle(r);
+        return path;
+    }
+
+    static GraphicsPath RoundRect(RectangleF r, float rad)
+    {
+        var path = new GraphicsPath();
+        float d = rad * 2;
+        if (d <= 0.01f) { path.AddRectangle(r); return path; }
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
     static void Placeholder(Graphics g, RectangleF r, string text)
     {
         using var b = new SolidBrush(Color.FromArgb(0xfb, 0xee, 0xec));
@@ -119,11 +175,13 @@ public static class CardRenderer
         g.DrawString(text, f, t, r, sf);
     }
 
-    public static void DrawFitted(Graphics g, Image img, RectangleF box, string fit, double opacity)
+    public static void DrawFitted(Graphics g, Image img, RectangleF box, string fit, double opacity, double zoom = 1, double cropX = 0, double cropY = 0)
     {
         float scale = fit == "contain" ? Math.Min(box.Width / img.Width, box.Height / img.Height) : Math.Max(box.Width / img.Width, box.Height / img.Height);
         float dw = img.Width * scale, dh = img.Height * scale;
-        var dest = new RectangleF(box.X + (box.Width - dw) / 2, box.Y + (box.Height - dh) / 2, dw, dh);
+        // zoom enlarges the fitted picture; cropX / cropY (-1 … 1) choose which part shows (0: the middle)
+        scale *= (float)Math.Max(1, zoom); dw = img.Width * scale; dh = img.Height * scale;
+        var dest = new RectangleF(box.X + (box.Width - dw) / 2 * (1 + (float)cropX), box.Y + (box.Height - dh) / 2 * (1 + (float)cropY), dw, dh);
         var state = g.Save();
         g.SetClip(box, CombineMode.Intersect);
         using var attrs = new ImageAttributes();
@@ -254,6 +312,7 @@ public static class CardRenderer
         var (ascent, descent) = Fonts.Metrics(font);
         float lineHeight = fontPx * 1.2f, thickness = Math.Max(fontPx / 14f, 0.6f);
         using var brush = new SolidBrush(Color.FromArgb(alpha, Colors.Parse(el.Color, Color.FromArgb(0x17, 0x22, 0x24))));
+        using var outline = Outline(el, fontPx / (float)Math.Max(1, el.Size), alpha);   // outlined text: drawn as shapes
         var lines = Wrap(g, value, font, r.Width);
         for (int i = 0; i < lines.Count; i++)
         {
@@ -266,28 +325,35 @@ public static class CardRenderer
             {
                 var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 float gap = (r.Width - words.Sum(w => Measure(g, w, font))) / Math.Max(1, words.Length - 1), cursor = r.X;
-                foreach (var word in words) { DrawRun(g, word, font, brush, cursor, baseline, ascent, slant); cursor += Measure(g, word, font) + gap; }
+                foreach (var word in words) { DrawRun(g, word, font, brush, cursor, baseline, ascent, slant, outline); cursor += Measure(g, word, font) + gap; }
                 lineWidth = r.Width;
             }
             else
             {
                 if (el.Align == "center") startX = r.X + (r.Width - width) / 2;
                 else if (el.Align == "right") startX = r.Right - width;
-                DrawRun(g, text, font, brush, startX, baseline, ascent, slant);
+                DrawRun(g, text, font, brush, startX, baseline, ascent, slant, outline);
             }
             if (el.Underline) g.FillRectangle(brush, startX, baseline + fontPx * 0.1f, lineWidth, thickness);
             if (el.Strike) g.FillRectangle(brush, startX, baseline - fontPx * 0.3f, lineWidth, thickness);
         }
     }
 
-    static void DrawRun(Graphics g, string text, Font font, Brush brush, float x, float baseline, float ascent, bool slant)
+    static void DrawRun(Graphics g, string text, Font font, Brush brush, float x, float baseline, float ascent, bool slant, Pen outline = null)
     {
         if (string.IsNullOrEmpty(text)) return;
-        if (!slant) { g.DrawString(text, font, brush, x, baseline - ascent, Typographic); return; }
         var state = g.Save();
         g.TranslateTransform(x, baseline);
-        using (var shear = new Matrix(1, 0, -0.2f, 1, 0, 0)) g.MultiplyTransform(shear);
-        g.DrawString(text, font, brush, 0, -ascent, Typographic);
+        if (slant) using (var shear = new Matrix(1, 0, -0.2f, 1, 0, 0)) g.MultiplyTransform(shear);
+        if (outline == null) g.DrawString(text, font, brush, 0, -ascent, Typographic);
+        else
+        {
+            // the outline behind, the fill over it, so letters keep their shape
+            using var path = new GraphicsPath();
+            path.AddString(text, font.FontFamily, (int)font.Style, font.Size, new PointF(0, -ascent), Typographic);
+            g.DrawPath(outline, path);
+            g.FillPath(brush, path);
+        }
         g.Restore(state);
     }
 
@@ -376,7 +442,8 @@ public static class CardRenderer
     public enum ColorMode { Vivid, Extra, Standard }
 
     /// <summary>A side drawn at <paramref name="dpi"/> on white, with the print colour finish.</summary>
-    public static Bitmap RenderSide(Project p, int side, int dpi, string cardNo, ColorMode color)
+    /// <param name="data">With a spreadsheet: the row whose values and pictures this card shows.</param>
+    public static Bitmap RenderSide(Project p, int side, int dpi, string cardNo, ColorMode color, DataSource data = null, int row = -1)
     {
         int w = Math.Max(1, (int)Math.Round(p.Width / 25.4 * dpi)), h = Math.Max(1, (int)Math.Round(p.Height / 25.4 * dpi));
         var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
@@ -384,7 +451,8 @@ public static class CardRenderer
         using (var g = Graphics.FromImage(bmp))
         {
             g.Clear(Color.White);
-            Draw(g, p, side, w, h, el => Numbering.ElementValue(el, cardNo), Purpose.Print);
+            Func<string, string> column = data == null ? null : c => data.Value(row, c);
+            Draw(g, p, side, w, h, el => Numbering.ElementValue(el, cardNo, column), Purpose.Print, data == null ? null : el => data.Picture(el, row, out _));
         }
         FinishForPrint(bmp, color);
         return bmp;

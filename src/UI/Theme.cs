@@ -194,6 +194,7 @@ public static class Theme
             case LinkLabel ll: ll.LinkColor = Accent; ll.ActiveLinkColor = AccentDeep; ll.VisitedLinkColor = Accent; ll.BackColor = Color.Transparent; break;
             case Caption cap: cap.BackColor = Color.Transparent; cap.ForeColor = cap.Role switch { Caption.Kind.Muted => Muted, Caption.Kind.Accent => Accent, Caption.Kind.Danger => Danger, _ => Text }; break;
             case LayerList: c.BackColor = Surface; c.ForeColor = Text; Native.DarkScroll(c); break;
+            case ListView lv: lv.BackColor = Surface; lv.ForeColor = Text; Native.DarkScroll(lv, "ItemsView"); break;
             case TrackBar: c.BackColor = SolidBehind(c); break;
             case TextBox t: t.BackColor = Input; t.ForeColor = Text; if (t.Multiline) Native.DarkScroll(t); break;
             case ComboBox cb: cb.BackColor = Input; cb.ForeColor = Text; cb.FlatStyle = FlatStyle.Standard; Native.DarkScroll(cb, "CFD"); break;

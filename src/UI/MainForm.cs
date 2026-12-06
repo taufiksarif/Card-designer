@@ -252,6 +252,8 @@ public class MainForm : GlassForm
             canvas.Selected = el;
         };
         ((LayerList)layers).LockClicked += el => Edit("lock", () => el.Locked = !el.Locked, rebuild: true);
+        ((LayerList)layers).AddClicked += el => canvas.ToggleSelected(el);
+        ((LayerList)layers).IsMarked = el => canvas.Selection.Contains(el);
         layerCard.Controls.Add(layers);
         panel.Controls.Add(layerCard);
         panel.Resize += (s, e) => layerCard.Height = Math.Max(70, panel.ClientSize.Height - layerCard.Top - Dpi.S(40) - (storageNote.Visible ? storageNote.Height + Dpi.S(4) : 0));
@@ -285,7 +287,7 @@ public class MainForm : GlassForm
         tips.SetToolTip(deleteButton, "Delete (Delete key)");
         tips.SetToolTip(duplicateButton, "Duplicate (Ctrl+D)");
         deleteButton.Click += (s, e) => DeleteSelected();
-        lockButton.Click += (s, e) => { var el = canvas.Selected; if (el != null) Edit("lock", () => el.Locked = !el.Locked, rebuild: true); };
+        lockButton.Click += (s, e) => ToggleLockSelected();
         duplicateButton.Click += (s, e) => DuplicateSelected();
         panel.Controls.AddRange(new Control[] { deleteButton, lockButton, duplicateButton });
 
@@ -343,16 +345,22 @@ public class MainForm : GlassForm
         status.Controls.Add(dimensionLabel);
         var hint = new Caption("Click to select · drag to move (Shift: straight) · arrows nudge · Ctrl+D duplicate · Delete removes", Theme.Small, Caption.Kind.Muted);
         status.Controls.Add(hint);
-        var zoom = new Panel { Size = new Size(212, 36), BackColor = Color.Transparent };
-        var zOut = new FlatButton("−") { Location = new Point(0, 4), Size = new Size(28, 28), Quiet = false };
-        zoomBar = new GlassSlider { Location = new Point(30, 6), Size = new Size(110, 24), Minimum = 50, Maximum = 150, Value = 100, Step = 5 };
-        var zIn = new FlatButton("+") { Location = new Point(142, 4), Size = new Size(28, 28), Quiet = false };
-        zoomLabel = new Caption("100%", Theme.SmallBold).At(174, 10);
+        var zoom = new Panel { Size = new Size(336, 36), BackColor = Color.Transparent };
+        var safe = new FlatButton("Safe area") { Location = new Point(0, 4), Size = new Size(78, 28), Toggle = true, Quiet = false, Checked = settings.ShowSafeArea };
+        tips.SetToolTip(safe, "Show the 3 mm safe area: keep important text inside it");
+        safe.Click += (s, e) => { safe.Checked = !safe.Checked; safe.Invalidate(); canvas.ShowSafeArea = settings.ShowSafeArea = safe.Checked; canvas.Invalidate(); settings.Save(); };
+        var fit = new FlatButton("Fit") { Location = new Point(82, 4), Size = new Size(40, 28), Quiet = false };
+        tips.SetToolTip(fit, "Fit the card in the window (Ctrl + wheel zooms)");
+        fit.Click += (s, e) => SetZoom((int)Math.Round(canvas.FitZoom() * 100));
+        var zOut = new FlatButton("−") { Location = new Point(126, 4), Size = new Size(28, 28), Quiet = false };
+        zoomBar = new GlassSlider { Location = new Point(156, 6), Size = new Size(110, 24), Minimum = 25, Maximum = 400, Value = 100, Step = 5 };
+        var zIn = new FlatButton("+") { Location = new Point(268, 4), Size = new Size(28, 28), Quiet = false };
+        zoomLabel = new Caption("100%", Theme.SmallBold).At(300, 10);
         tips.SetToolTip(zoomBar, "Zoom (the card's size on screen only)");
-        zOut.Click += (s, e) => SetZoom(zoomBar.Value - 10);
-        zIn.Click += (s, e) => SetZoom(zoomBar.Value + 10);
+        zOut.Click += (s, e) => SetZoom(zoomBar.Value - (zoomBar.Value > 150 ? 25 : 10));
+        zIn.Click += (s, e) => SetZoom(zoomBar.Value + (zoomBar.Value >= 150 ? 25 : 10));
         zoomBar.ValueChanged += (s, e) => SetZoom(zoomBar.Value);
-        zoom.Controls.AddRange(new Control[] { zOut, zoomBar, zIn, zoomLabel });
+        zoom.Controls.AddRange(new Control[] { safe, fit, zOut, zoomBar, zIn, zoomLabel });
         status.Controls.Add(zoom);
         status.Resize += (s, e) =>
         {
@@ -361,13 +369,29 @@ public class MainForm : GlassForm
             hint.Visible = hint.Right < zoom.Left - Dpi.S(8);
         };
 
-        canvas = new CardCanvas { Dock = DockStyle.Fill };
+        canvas = new CardCanvas { Dock = DockStyle.Fill, ShowSafeArea = settings.ShowSafeArea };
         canvas.SelectionChanged += () => RebuildProperties();
-        canvas.Edited += key => Edit(key == "nudge" ? "nudge:" + canvas.Selected?.Id : null, () => { }, arrangeOnly: true);
+        canvas.Edited += key => Edit(key == "nudge" ? "nudge:" + string.Join(",", canvas.Selection.Select(e => e.Id)) : key.StartsWith("crop:") ? key : null, () => { }, arrangeOnly: true);
         canvas.Moving += () => SyncArrange();
         canvas.AddTextRequested += () => AddElement("text");
         canvas.DeleteRequested += DeleteSelected;
-        canvas.EditTextRequested += el => FocusTextField();
+        canvas.ContextRequested += ShowCanvasMenu;
+        canvas.ZoomChanged += z => SetZoom((int)Math.Round(z * 100));
+        canvas.TextTyped += (el, text) =>
+        {
+            Edit("text:" + el.Id, () =>
+            {
+                el.Text = text;
+                if (el.Type == "text") el.Name = text.Length > 24 ? text[..24] : text;
+            });
+            if (textField != null && canvas.Selected == el)
+            {
+                syncing = true;
+                textField.Text = text.Replace("\n", "\r\n");
+                syncing = false;
+            }
+        };
+
 
         centre.Controls.Add(canvas);
         centre.Controls.Add(status);
@@ -611,7 +635,7 @@ public class MainForm : GlassForm
 
     void SetZoom(int value)
     {
-        value = Math.Clamp((int)Math.Round(value / 5.0) * 5, 50, 150);
+        value = Math.Clamp((int)Math.Round(value / 5.0) * 5, 25, 400);
         if (zoomBar.Value != value) { zoomBar.Value = value; return; }
         canvas.Zoom = value / 100f;
         zoomLabel.Text = value + "%";
@@ -716,38 +740,167 @@ public class MainForm : GlassForm
         if (url != null) Edit("background", () => project.SetBackgroundImage(side, url), rebuild: true);
     }
 
+    /// <summary>The selected items on this side, in stacking order (bottom first).</summary>
+    List<Element> Chosen => project.Elements[side].Where(canvas.Selection.Contains).ToList();
+
     void DeleteSelected()
     {
-        var el = canvas.Selected;
-        if (el == null) return;
-        if (el.Locked) { Msg.Info(this, "Unlock this item to delete it."); return; }
-        canvas.Selected = null;
-        Edit(null, () => project.Elements[side].Remove(el), rebuild: true);
+        var items = Chosen;
+        if (items.Count == 0) return;
+        var free = items.Where(e => !e.Locked).ToList();
+        if (free.Count == 0) { Msg.Info(this, items.Count == 1 ? "Unlock this item to delete it." : "These items are locked. Unlock them to delete them."); return; }
+        canvas.SetSelection(items.Where(e => e.Locked));
+        Edit(null, () => project.Elements[side].RemoveAll(free.Contains), rebuild: true);
         canvas.Focus();
     }
 
     void DuplicateSelected()
     {
-        var el = canvas.Selected;
-        if (el == null) return;
-        var copy = el.Clone();
-        copy.Id = Card.NewId();
-        copy.Name = el.DisplayName + " copy";
-        copy.X = Math.Min(Card.W - copy.W, el.X + 12);
-        copy.Y = Math.Min(Card.H - copy.H, el.Y + 12);
-        Edit(null, () => project.Elements[side].Add(copy));
-        canvas.Selected = copy;
+        var items = Chosen;
+        if (items.Count == 0) return;
+        var copies = items.Select(el =>
+        {
+            var copy = el.Clone();
+            copy.Id = Card.NewId();
+            copy.Name = el.DisplayName + " copy";
+            copy.X = Math.Min(Card.W - copy.W, el.X + 12);
+            copy.Y = Math.Min(Card.H - copy.H, el.Y + 12);
+            return copy;
+        }).ToList();
+        Edit(null, () => project.Elements[side].AddRange(copies));
+        canvas.SetSelection(copies);
         canvas.Focus();
     }
 
-    void MoveLayer(int delta)
+    void ToggleLockSelected()
     {
-        var el = canvas.Selected;
-        if (el == null) return;
+        var items = Chosen;
+        if (items.Count == 0) return;
+        bool lockThem = items.Any(e => !e.Locked);   // lock them all, or unlock them all when all are locked
+        Edit("lock", () => items.ForEach(e => e.Locked = lockThem), rebuild: true);
+    }
+
+    /// <summary>Moves the selected items one step up (+1) or down (−1) the stack, or to the top or bottom.</summary>
+    void MoveLayer(int delta) => Restack(list =>
+    {
+        var items = list.Where(canvas.Selection.Contains).ToList();
+        if (delta > 0)
+            for (int i = list.Count - 2; i >= 0; i--) { if (items.Contains(list[i]) && !items.Contains(list[i + 1])) (list[i], list[i + 1]) = (list[i + 1], list[i]); }
+        else
+            for (int i = 1; i < list.Count; i++) { if (items.Contains(list[i]) && !items.Contains(list[i - 1])) (list[i], list[i - 1]) = (list[i - 1], list[i]); }
+    });
+    void BringSelectedToFront() => Restack(list => { var items = list.Where(canvas.Selection.Contains).ToList(); list.RemoveAll(items.Contains); list.AddRange(items); });
+    void SendSelectedToBack() => Restack(list => { var items = list.Where(canvas.Selection.Contains).ToList(); list.RemoveAll(items.Contains); list.InsertRange(0, items); });
+    void Restack(Action<List<Element>> change)
+    {
+        if (Chosen.Count == 0) return;
+        var before = project.Elements[side].ToList();
+        change(project.Elements[side]);
+        if (before.SequenceEqual(project.Elements[side])) return;
+        var after = project.Elements[side].ToList();
+        project.Elements[side].Clear(); project.Elements[side].AddRange(before);
+        Edit(null, () => { project.Elements[side].Clear(); project.Elements[side].AddRange(after); });
+    }
+
+    // ── Copy and paste ──
+    // Items go on the Windows clipboard as a small Card Studio design (pictures included), so they paste on the other
+    // side, into another design, or into another copy of Card Studio.
+    const string ClipFormat = "CardStudio.Items";
+
+    void CopySelected(bool cut = false)
+    {
+        var items = Chosen;
+        if (items.Count == 0) return;
+        var holder = new Project { Width = project.Width, Height = project.Height };
+        holder.Elements[0].AddRange(items.Select(e => e.Clone()));
+        var data = new DataObject();
+        data.SetData(ClipFormat, ProjectFile.ToJson(holder, indented: false));
+        data.SetText(string.Join(Environment.NewLine, items.Where(e => e.IsText).Select(e => e.Text)) is { Length: > 0 } t ? t : string.Join(", ", items.Select(e => e.DisplayName)));
+        try { Clipboard.SetDataObject(data, true); } catch { Msg.Error(this, "The clipboard is in use by another program. Try again."); return; }
+        if (cut) DeleteSelected();
+    }
+
+    void Paste()
+    {
+        string json = null, text = null;
+        try
+        {
+            var data = Clipboard.GetDataObject();
+            json = data?.GetData(ClipFormat) as string;
+            if (json == null && Clipboard.ContainsText()) text = Clipboard.GetText();
+        }
+        catch { return; }
+        List<Element> items;
+        if (json != null)
+        {
+            try { items = ProjectFile.Parse(json, out _).Elements[0]; }
+            catch { return; }
+        }
+        else if (!string.IsNullOrWhiteSpace(text))
+        {
+            // plain text from another program becomes a text item
+            var (w, h) = PxToUnits(180, 42);
+            items = new List<Element> { new() { Type = "text", Text = text.Trim().Replace("\r\n", "\n"), Name = "Text", W = w, H = h, Size = 18, X = (Card.W - w) / 2, Y = (Card.H - h) / 2 } };
+        }
+        else return;
         var list = project.Elements[side];
-        int i = list.IndexOf(el), j = i + delta;
-        if (i < 0 || j < 0 || j >= list.Count) return;
-        Edit(null, () => { list.RemoveAt(i); list.Insert(j, el); });
+        foreach (var el in items)
+        {
+            el.Id = Card.NewId();
+            // pasted where the original still is: shift it, so it doesn't hide exactly behind it
+            while (list.Any(o => Math.Abs(o.X - el.X) < 1 && Math.Abs(o.Y - el.Y) < 1))
+            {
+                el.X = Math.Min(Card.W - el.W, el.X + 12); el.Y = Math.Min(Card.H - el.H, el.Y + 12);
+                if (el.X >= Card.W - el.W && el.Y >= Card.H - el.H) break;
+            }
+        }
+        Edit(null, () => list.AddRange(items));
+        canvas.SetSelection(items);
+        canvas.Focus();
+    }
+
+    void SelectAll() { canvas.SetSelection(project.Elements[side]); canvas.Focus(); }
+
+    // ── The card's right-click menu ──
+
+    void ShowCanvasMenu(Point at)
+    {
+        var items = Chosen;
+        var menu = new ContextMenuStrip { Font = Theme.UiFont, ShowImageMargin = false };
+        ToolStripMenuItem Add(string text, string keys, Action click, bool enabled = true)
+        {
+            var item = new ToolStripMenuItem(text) { ShortcutKeyDisplayString = keys, Enabled = enabled };
+            item.Click += (s, e) => click();
+            menu.Items.Add(item);
+            return item;
+        }
+        bool any = items.Count > 0, one = items.Count == 1;
+        bool canPaste;
+        try { canPaste = Clipboard.GetDataObject()?.GetDataPresent(ClipFormat) == true || Clipboard.ContainsText(); } catch { canPaste = false; }
+        if (one && items[0].IsText) Add("Edit text on the card", "Enter", () => canvas.BeginInlineEdit(items[0]));
+        if (one && items[0].Type == "image")
+        {
+            Add("Frame the picture", "double-click", () => canvas.BeginCrop(items[0]), !items[0].Locked);
+            Add("Replace picture…", "", () => ReplaceImage(items[0]));
+        }
+        if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
+        Add("Cut", "Ctrl+X", () => CopySelected(cut: true), any && items.Any(e => !e.Locked));
+        Add("Copy", "Ctrl+C", () => CopySelected(), any);
+        Add("Paste", "Ctrl+V", Paste, canPaste);
+        Add("Duplicate", "Ctrl+D", DuplicateSelected, any);
+        Add("Delete", "Delete", DeleteSelected, any && items.Any(e => !e.Locked));
+        menu.Items.Add(new ToolStripSeparator());
+        Add(any && items.All(e => e.Locked) ? "Unlock" : "Lock", "", ToggleLockSelected, any);
+        menu.Items.Add(new ToolStripSeparator());
+        Add("Bring to front", "Ctrl+Shift+]", BringSelectedToFront, any);
+        Add("Bring forward", "Ctrl+]", () => MoveLayer(+1), any);
+        Add("Send backward", "Ctrl+[", () => MoveLayer(-1), any);
+        Add("Send to back", "Ctrl+Shift+[", SendSelectedToBack, any);
+        menu.Items.Add(new ToolStripSeparator());
+        Add("Select all", "Ctrl+A", SelectAll, project.Elements[side].Count > 0);
+        StyleMenu(menu);
+        menu.Closed += (s, e) => BeginInvoke(() => menu.Dispose());
+        menu.Show(canvas, at);
     }
 
     // ── Properties panel ──
@@ -780,21 +933,28 @@ public class MainForm : GlassForm
     void RebuildProperties(bool force)
     {
         if (rebuilding) return;   // the selection was cleared while rebuilding: the rebuild under way covers it
-        var el = canvas.Selected;
-        if (el != null && !project.Elements[side].Contains(el)) el = null;
-        string key = el == null ? $"empty|{Theme.Preference}" : $"{el.Type}|{el.Locked}|{el.ShapeKind}|{Theme.Preference}";
-        if (!force && ReferenceEquals(builtFor, (object)el ?? "empty") && key == builtKey) { SyncLayers(); SyncArrange(); return; }
+        var (target, key) = PanelFor();
+        if (!force && ReferenceEquals(builtFor, target) && key == builtKey) { SyncLayers(); SyncArrange(); return; }
         rebuilding = true;
         try
         {
             Rebuilds++;
             SmoothChange();
             RebuildPropertiesNow();
-            builtFor = (object)canvas.Selected ?? "empty";
-            builtKey = canvas.Selected == null ? $"empty|{Theme.Preference}" : $"{canvas.Selected.Type}|{canvas.Selected.Locked}|{canvas.Selected.ShapeKind}|{Theme.Preference}";
+            (builtFor, builtKey) = PanelFor();
             (propsScroll.Parent ?? propsScroll).Invalidate(true);
         }
         finally { rebuilding = false; }
+    }
+
+    /// <summary>What the panel shows (an element, "many" or "empty") and the details that change its fields.</summary>
+    (object target, string key) PanelFor()
+    {
+        var items = Chosen;
+        if (items.Count > 1) return ("many", "many|" + string.Join(",", items.Select(e => e.Id + e.Locked)) + "|" + Theme.Preference);
+        var el = items.Count == 1 ? items[0] : null;
+        if (el == null) return ("empty", $"empty|{Theme.Preference}");
+        return (el, $"{el.Type}|{el.Locked}|{el.ShapeKind}|{el.Frame}|{el.Fill2 != null}|{Theme.Preference}");
     }
 
     void RebuildPropertiesNow()
@@ -808,7 +968,9 @@ public class MainForm : GlassForm
         textField = null;
         SyncLayers();
         var b = new PropsBuilder(propsContent);
-        if (el == null)
+        var many = Chosen;
+        if (many.Count > 1) BuildForMany(b, many);
+        else if (el == null)
         {
             propsTitle.Text = "Properties";
             b.Empty("Select an item", "Choose an item on the card or add a new one from the toolbar to change it here.");
@@ -832,11 +994,11 @@ public class MainForm : GlassForm
             b.Section("CONTENT");
             bool multi = el.IsText;
             textField = new TextBox { Text = el.Text.Replace("\n", "\r\n"), Multiline = multi, ScrollBars = multi ? ScrollBars.Vertical : ScrollBars.None, Height = multi ? 66 : 24, AcceptsReturn = multi, BorderStyle = BorderStyle.FixedSingle, Width = 256 };
-            textField.TextChanged += (s, e) => Edit("text:" + el.Id, () =>
+            textField.TextChanged += (s, e) => { if (!syncing) Edit("text:" + el.Id, () =>
             {
                 el.Text = textField.Text.Replace("\r\n", "\n");
                 if (el.Type == "text") el.Name = el.Text.Length > 24 ? el.Text[..24] : el.Text;
-            });
+            }); };
             b.Field(el.Type == "qr" ? "QR content" : el.Type == "barcode" ? "Barcode content" : "Text", textField);
             b.Help(el.Type switch
             {
@@ -888,6 +1050,7 @@ public class MainForm : GlassForm
             align.Select(Array.IndexOf(new[] { "left", "center", "right", "justify" }, el.Align));
             align.Picked += i => Edit(null, () => el.Align = new[] { "left", "center", "right", "justify" }[i]);
             b.Field("Alignment", align);
+            OutlineFields(b, el, "Outline");
         }
 
         if (el.Type == "image")
@@ -898,10 +1061,36 @@ public class MainForm : GlassForm
             fit.SelectedIndex = el.Fit == "contain" ? 1 : 0;
             fit.SelectedIndexChanged += (s, e) => Edit(null, () => el.Fit = fit.SelectedIndex == 1 ? "contain" : "cover");
             b.Field("Fit", fit);
+            // data merge: this picture can come from a spreadsheet column ({{Photo}}), one per card
+            var column = new TextBox { Text = el.Text, Width = 256, BorderStyle = BorderStyle.FixedSingle };
+            column.TextChanged += (s, e) => { if (!syncing) Edit("text:" + el.Id, () => el.Text = column.Text.Trim()); };
+            b.Field("Picture from spreadsheet column", column);
+            b.Help("Optional. Type {{Photo}} to print, on each card, the picture file named in that spreadsheet column (Print cards → Data merge).");
+            // the frame's shape: ID photos are often round or have rounded corners
+            var frame = new Segmented("Rectangle", "Rounded", "Circle");
+            foreach (var fb in frame.Buttons) fb.Width = 82;
+            frame.Select(el.Frame == "circle" ? 2 : el.Frame == "rounded" ? 1 : 0);
+            frame.Picked += i => Edit(null, () => { el.Frame = new[] { "rect", "rounded", "circle" }[i]; if (i == 1 && el.Radius <= 0) el.Radius = 12; }, rebuild: true);
+            b.Field("Frame", frame);
+            if (el.Frame == "rounded")
+            {
+                var radius = new NumBox { Minimum = 1, Maximum = 100, Width = 80, Value = (decimal)Math.Clamp(el.Radius <= 0 ? 12 : el.Radius, 1, 100), BorderStyle = BorderStyle.FixedSingle };
+                radius.ValueChanged += (s, e) => Edit("radius:" + el.Id, () => el.Radius = (double)radius.Value);
+                b.Field("Corner radius (px)", radius);
+            }
+            var zoom = new NumBox { Minimum = 100, Maximum = 800, Increment = 10, Width = 80, Value = (decimal)Math.Round(Math.Clamp(el.CropZoom, 1, 8) * 100), BorderStyle = BorderStyle.FixedSingle, Enabled = !el.Locked };
+            zoom.ValueChanged += (s, e) => Edit("crop:" + el.Id, () => el.CropZoom = (double)zoom.Value / 100);
+            var frameIt = new FlatButton("Position…") { Quiet = false, Size = new Size(84, 28), Enabled = !el.Locked };
+            tips.SetToolTip(frameIt, "Drag the picture inside its frame (or double-click it on the card)");
+            frameIt.Click += (s, e) => canvas.BeginCrop(el);
+            var reset = new FlatButton("Reset") { Quiet = false, Size = new Size(64, 28), Enabled = !el.Locked };
+            reset.Click += (s, e) => Edit(null, () => { el.CropZoom = 1; el.CropX = el.CropY = 0; }, rebuild: true);
+            b.Row(("Zoom %", zoom, 80), ("Framing", frameIt, 84), ("", reset, 64));
             var replace = new FlatButton("Replace picture…") { Quiet = false, Size = new Size(252, 30) };
             replace.Click += (s, e) => ReplaceImage(el);
             b.Field(null, replace);
             if (!Images.CanDecode(el.Src)) b.Note("This picture's format can't be shown. Replace it with a PNG or JPEG.");
+            OutlineFields(b, el, "Border");
         }
 
         if (el.Type == "shape")
@@ -924,6 +1113,21 @@ public class MainForm : GlassForm
                 radius.ValueChanged += (s, e) => Edit("radius:" + el.Id, () => el.Radius = (double)radius.Value);
                 b.Field("Corner radius (px)", radius);
             }
+            // a gradient: the fill colour runs into a second colour
+            var gradient = new Segmented("Plain", "Gradient");
+            foreach (var gb in gradient.Buttons) gb.Width = 80;
+            gradient.Select(el.Fill2 == null ? 0 : 1);
+            gradient.Picked += i => Edit(null, () => el.Fill2 = i == 0 ? null : el.Fill2 ?? "#2f6fe4", rebuild: true);
+            b.Field("Fill style", gradient);
+            if (el.Fill2 != null)
+            {
+                var fill2 = new ColorWell { Value = Colors.Parse(el.Fill2, Color.Blue), Size = new Size(64, 30) };
+                fill2.ColorPicked += c => Edit(null, () => el.Fill2 = Colors.Hex(c));
+                var angle = new NumBox { Minimum = -360, Maximum = 360, Increment = 15, Width = 80, Value = (decimal)Math.Clamp(el.GradientAngle, -360, 360), BorderStyle = BorderStyle.FixedSingle };
+                angle.ValueChanged += (s, e) => Edit("gradient:" + el.Id, () => el.GradientAngle = (double)angle.Value);
+                b.Row(("To colour", fill2, 64), ("Direction (°)", angle, 80));
+            }
+            OutlineFields(b, el, "Outline");
         }
 
         b.Section("SIZE & POSITION (mm)");
@@ -951,6 +1155,86 @@ public class MainForm : GlassForm
         }
         b.Field("Align to card", alignCard);
         b.Gap(12);
+    }
+
+    /// <summary>Properties of several selected items: line them up with each other, spread them evenly, give them the
+    /// same size, lock or unlock them.</summary>
+    void BuildForMany(PropsBuilder b, List<Element> items)
+    {
+        propsTitle.Text = $"{items.Count} items";
+        var free = items.Where(e => !e.Locked).ToList();
+        b.Help($"Shift- or Ctrl-click items (on the card or in Layers) to add or remove them. Drag on empty card space to select with a box.{(free.Count < items.Count ? " Locked items stay where they are." : "")}");
+        FlowLayoutPanel Buttons(params (string text, string tip, Action click, bool enabled)[] list)
+        {
+            var row = new FlowLayoutPanel { Width = 256, WrapContents = true, Margin = Padding.Empty, BackColor = Color.Transparent };
+            foreach (var (text, tip, click, enabled) in list)
+            {
+                var btn = new FlatButton(text) { Quiet = false, Size = new Size(80, 28), Margin = new Padding(0, 0, 4, 4), Enabled = enabled };
+                tips.SetToolTip(btn, tip);
+                btn.Click += (s, e) => click();
+                row.Controls.Add(btn);
+            }
+            row.Height = (int)Math.Ceiling(list.Length / 3.0) * 32;
+            return row;
+        }
+        double L() => items.Min(e => e.X);
+        double T() => items.Min(e => e.Y);
+        double R() => items.Max(e => e.X + e.W);
+        double Bm() => items.Max(e => e.Y + e.H);
+        void Move(Action<Element> how) => Edit(null, () => free.ForEach(how), arrangeOnly: true);
+        bool canMove = free.Count > 0;
+
+        b.Section("ALIGN TO EACH OTHER");
+        b.Field(null, Buttons(
+            ("Left", "Line up their left edges", () => { var x = L(); Move(e => e.X = x); }, canMove),
+            ("Centre", "Line up their centres across", () => { var c = (L() + R()) / 2; Move(e => e.X = c - e.W / 2); }, canMove),
+            ("Right", "Line up their right edges", () => { var x = R(); Move(e => e.X = x - e.W); }, canMove),
+            ("Top", "Line up their top edges", () => { var y = T(); Move(e => e.Y = y); }, canMove),
+            ("Middle", "Line up their centres down", () => { var c = (T() + Bm()) / 2; Move(e => e.Y = c - e.H / 2); }, canMove),
+            ("Bottom", "Line up their bottom edges", () => { var y = Bm(); Move(e => e.Y = y - e.H); }, canMove)));
+
+        b.Section("SPREAD EVENLY");
+        b.Field(null, Buttons(
+            ("Across", "Equal gaps from left to right (3 or more items)", () => Distribute(free, true), free.Count >= 3),
+            ("Down", "Equal gaps from top to bottom (3 or more items)", () => Distribute(free, false), free.Count >= 3)));
+
+        var main = canvas.Selected != null && items.Contains(canvas.Selected) ? canvas.Selected : items[^1];
+        b.Section("SAME SIZE AS THE ITEM CLICKED LAST");
+        b.Field(null, Buttons(
+            ("Width", "Give them the width of the item clicked last", () => Move(e => e.W = main.W), canMove),
+            ("Height", "Give them the height of the item clicked last", () => Move(e => e.H = main.H), canMove),
+            ("Both", "Give them its width and height", () => Move(e => { e.W = main.W; e.H = main.H; }), canMove)));
+
+        b.Section("ITEMS");
+        b.Field(null, Buttons(
+            ("Lock all", "Keep them from moving", () => Edit("lock", () => items.ForEach(e => e.Locked = true), rebuild: true), items.Any(e => !e.Locked)),
+            ("Unlock all", "Let them move again", () => Edit("lock", () => items.ForEach(e => e.Locked = false), rebuild: true), items.Any(e => e.Locked)),
+            ("Duplicate", "Copies of them all (Ctrl+D)", DuplicateSelected, true)));
+        b.Gap(12);
+    }
+
+    void Distribute(List<Element> items, bool across)
+    {
+        var order = items.OrderBy(e => across ? e.X : e.Y).ToList();
+        double first = across ? order[0].X : order[0].Y, last = across ? order[^1].X + order[^1].W : order[^1].Y + order[^1].H;
+        double total = order.Sum(e => across ? e.W : e.H), gap = (last - first - total) / (order.Count - 1), at = first;
+        Edit(null, () =>
+        {
+            foreach (var e in order)
+            {
+                if (across) { e.X = at; at += e.W + gap; } else { e.Y = at; at += e.H + gap; }
+            }
+        }, arrangeOnly: true);
+    }
+
+    /// <summary>Colour and width of an outline (text, shape) or border (picture frame); width 0 means none.</summary>
+    void OutlineFields(PropsBuilder b, Element el, string label)
+    {
+        var colour = new ColorWell { Value = Colors.Parse(el.Stroke, Color.Black), Size = new Size(64, 30) };
+        colour.ColorPicked += c => Edit(null, () => { el.Stroke = Colors.Hex(c); if (el.StrokeWidth <= 0) el.StrokeWidth = 1; }, rebuild: true);
+        var width = new NumBox { Minimum = 0, Maximum = 40, DecimalPlaces = 1, Increment = 0.5m, Width = 80, Value = (decimal)Math.Clamp(el.StrokeWidth, 0, 40), BorderStyle = BorderStyle.FixedSingle };
+        width.ValueChanged += (s, e) => Edit("stroke:" + el.Id, () => { el.StrokeWidth = (double)width.Value; el.Stroke ??= "#000000"; });
+        b.Row(($"{label} colour", colour, 100), ("Width (px, 0: none)", width, 120));
     }
 
     void SetArrange(Element el, string key, double v)
@@ -1049,6 +1333,15 @@ public class MainForm : GlassForm
                 case Keys.Control | Keys.Y:
                 case Keys.Control | Keys.Shift | Keys.Z: Redo(); return true;
                 case Keys.Control | Keys.D: DuplicateSelected(); return true;
+                case Keys.Control | Keys.C: CopySelected(); return true;
+                case Keys.Control | Keys.X: CopySelected(cut: true); return true;
+                case Keys.Control | Keys.V: Paste(); return true;
+                case Keys.Control | Keys.A: SelectAll(); return true;
+                case Keys.Control | Keys.OemCloseBrackets: MoveLayer(+1); return true;
+                case Keys.Control | Keys.OemOpenBrackets: MoveLayer(-1); return true;
+                case Keys.Control | Keys.Shift | Keys.OemCloseBrackets: BringSelectedToFront(); return true;
+                case Keys.Control | Keys.Shift | Keys.OemOpenBrackets: SendSelectedToBack(); return true;
+                case Keys.Control | Keys.D0: SetZoom((int)Math.Round(canvas.FitZoom() * 100)); return true;
             }
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -1161,7 +1454,9 @@ sealed class PropsBuilder
 /// <summary>The layer list: top item first, with a lock toggle on each row.</summary>
 sealed class LayerList : ListBox
 {
-    public event Action<Element> LockClicked;
+    public event Action<Element> LockClicked, AddClicked;
+    /// <summary>Whether an item is in the canvas selection (several can be).</summary>
+    public Func<Element, bool> IsMarked;
     public LayerList()
     {
         DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Dpi.S(32); BorderStyle = BorderStyle.None; IntegralHeight = false;
@@ -1174,7 +1469,7 @@ sealed class LayerList : ListBox
         using (var bg = new SolidBrush(Theme.Surface)) g.FillRectangle(bg, bounds);
         if (e.Index < 0 || e.Index >= Items.Count) return;
         var el = (Element)Items[e.Index];
-        bool sel = (e.State & DrawItemState.Selected) != 0;
+        bool sel = (e.State & DrawItemState.Selected) != 0 || IsMarked?.Invoke(el) == true;   // every selected item is highlighted
         // the selected row is a filled accent pill, like TeamWork's selected side-bar item
         if (sel) Theme.PaintFill(g, new RectangleF(bounds.X + 2, bounds.Y + 2, bounds.Width - 4, bounds.Height - 4), Dpi.S(10f), alpha: Theme.Dark ? 200 : 235);
         string glyph = el.Type switch { "text" => "T", "image" => "▧", "qr" => "▦", "barcode" => "▥", "number" => "#", _ => "◩" };
@@ -1188,6 +1483,7 @@ sealed class LayerList : ListBox
     {
         int i = IndexFromPoint(e.Location);
         if (i >= 0 && e.X >= Width - Dpi.S(32) && Items[i] is Element el) { LockClicked?.Invoke(el); return; }
+        if (i >= 0 && (ModifierKeys & (Keys.Control | Keys.Shift)) != 0 && Items[i] is Element add) { AddClicked?.Invoke(add); return; }   // add to or take from the selection
         base.OnMouseDown(e);
     }
     protected override void OnPaintBackground(PaintEventArgs e) { using var b = new SolidBrush(Theme.Surface); e.Graphics.FillRectangle(b, ClientRectangle); }

@@ -85,6 +85,7 @@ public sealed class Settings
     public string PrintColor = "vivid";   // vivid, extra, standard
     public string TemplateFolder;
     public int Zoom = 100;
+    public bool ShowSafeArea = true;
 
     /// <summary>
     /// The card printer of one computer, as in TeamWork: chosen once, then cards print straight to it without the
@@ -119,7 +120,8 @@ public sealed class Settings
             if (o["printBothSides"] is JsonValue b && b.TryGetValue(out bool both)) s.PrintBothSides = both;
             if (o["printColor"] is JsonValue c && c.TryGetValue(out string color) && color is "vivid" or "extra" or "standard") s.PrintColor = color;
             if (o["templateFolder"] is JsonValue t && t.TryGetValue(out string folder)) s.TemplateFolder = folder;
-            if (o["zoom"] is JsonValue z && z.TryGetValue(out int zoom)) s.Zoom = Math.Clamp(zoom, 50, 200);
+            if (o["zoom"] is JsonValue z && z.TryGetValue(out int zoom)) s.Zoom = Math.Clamp(zoom, 25, 400);
+            if (o["showSafeArea"] is JsonValue sa && sa.TryGetValue(out bool showSafe)) s.ShowSafeArea = showSafe;
             if (o["printers"] is JsonObject printers)
                 foreach (var (pc, node) in printers)
                 {
@@ -143,7 +145,7 @@ public sealed class Settings
             var o = new JsonObject
             {
                 ["theme"] = Theme, ["nextCardNumber"] = NextCardNumber, ["printBothSides"] = PrintBothSides,
-                ["printColor"] = PrintColor, ["templateFolder"] = TemplateFolder, ["zoom"] = Zoom,
+                ["printColor"] = PrintColor, ["templateFolder"] = TemplateFolder, ["zoom"] = Zoom, ["showSafeArea"] = ShowSafeArea,
             };
             var printers = new JsonObject();
             foreach (var (pc, p) in Printers)

@@ -173,6 +173,65 @@ static class SelfTest
         issues = PrintForm.Check(unfilled, new PrintForm.Options("1", 1, new[] { 0 }, CardRenderer.ColorMode.Vivid));
         Check(issues.Warnings.Any(w => w.Contains("{{Name}}")), "unfilled placeholders are reported");
 
+        // ── Styling, framing, data merge, print history ──
+        var styled = new Project();
+        var grad = new Element { Type = "shape", ShapeKind = "rect", X = 0, Y = 0, W = 260, H = 328, Fill = "#ff0000", Fill2 = "#0000ff", GradientAngle = 90, Stroke = "#00ff00", StrokeWidth = 6 };
+        var outlined = new Element { Type = "text", Text = "OUTLINE", X = 280, Y = 20, W = 230, H = 80, Size = 40, Color = "#ffffff", Stroke = "#000000", StrokeWidth = 3 };
+        var photo = new Element { Type = "image", Src = jumper.BackgroundImage(0), X = 300, Y = 140, W = 160, H = 160, Frame = "circle", CropZoom = 2, CropX = -1, CropY = 0.5, Stroke = "#123456", StrokeWidth = 2 };
+        styled.Elements[0].AddRange(new[] { grad, outlined, photo });
+        var styledBack = ProjectFile.Parse(ProjectFile.ToJson(styled), out _);
+        var sb2 = styledBack.Elements[0];
+        Check(sb2[0].Fill2 == "#0000ff" && sb2[0].Stroke == "#00ff00" && sb2[0].StrokeWidth == 6 && sb2[2].Frame == "circle" && sb2[2].CropZoom == 2 && sb2[2].CropX == -1 && sb2[2].CropY == 0.5,
+            "outlines, gradients and picture framing are saved and opened");
+        using (var stImg = CardRenderer.RenderSide(styled, 0, 300, "", CardRenderer.ColorMode.Standard))
+        {
+            stImg.Save(Path.Combine(dir, "styled-front.png"), ImageFormat.Png);
+            var top = stImg.GetPixel(stImg.Width / 8, 30); var bottom = stImg.GetPixel(stImg.Width / 8, stImg.Height - 30);
+            Check(top.R > 200 && top.B < 60 && bottom.B > 200 && bottom.R < 60, "a gradient fill runs from its first colour to its second");
+            var edge = stImg.GetPixel(3, stImg.Height / 2);
+            Check(edge.G > 200 && edge.R < 60, "a shape's outline is drawn");
+            var corner = stImg.GetPixel((int)(302 / Card.W * stImg.Width), (int)(142 / Card.H * stImg.Height));
+            Check(corner.R > 240 && corner.G > 240 && corner.B > 240, "a round picture frame cuts off the corners");
+            int black = 0;
+            for (int x = (int)(280 / Card.W * stImg.Width); x < (int)(510 / Card.W * stImg.Width); x++)
+                for (int y = (int)(20 / Card.H * stImg.Height); y < (int)(100 / Card.H * stImg.Height); y++) { var c = stImg.GetPixel(x, y); if (c.R < 30 && c.G < 30 && c.B < 30) black++; }
+            Check(black > 500, "outlined text gets its outline");
+        }
+
+        // data merge: a CSV with names and photo file names
+        var mergeDir = Path.Combine(dir, "merge"); Directory.CreateDirectory(mergeDir);
+        using (var ph = new Bitmap(60, 80)) { using (var g = Graphics.FromImage(ph)) g.Clear(Color.FromArgb(10, 160, 20)); ph.Save(Path.Combine(mergeDir, "anna.png"), ImageFormat.Png); }
+        File.WriteAllText(Path.Combine(mergeDir, "staff.csv"), "First name;Department;Photo\r\nAnna;Sales;anna.png\r\n\"Bo, Jr\";Lab;missing.png\r\n");
+        var staff = DataSource.Open(Path.Combine(mergeDir, "staff.csv"));
+        Check(staff.Rows.Count == 2 && staff.Value(1, "FIRST_NAME") == "Bo, Jr" && staff.Value(0, "department") == "Sales" && staff.Value(0, "Nope") == null, "a spreadsheet's columns are read (semicolons, quotes, any spelling of a name)");
+        var badge = new Project();
+        var nameItem = new Element { Type = "text", Text = "{{First name}} · {{Department}} · {{Year}}", X = 10, Y = 10, W = 400, H = 40 };
+        var face = new Element { Type = "image", Src = jumper.BackgroundImage(0), Text = "{{Photo}}", X = 420, Y = 10, W = 90, H = 120 };
+        badge.Elements[0].AddRange(new[] { nameItem, face });
+        Check(Numbering.ElementValue(nameItem, "", c => staff.Value(0, c)) == $"Anna · Sales · {DateTime.Now.Year}", "placeholders are filled from the row");
+        Check(staff.UsedOn(badge, 0) && !staff.UsedOn(badge, 1), "a side that uses the spreadsheet is known");
+        var annaPic = staff.Picture(face, 0, out _);
+        staff.Picture(face, 1, out var picProblem);
+        Check(annaPic != null && ReferenceEquals(annaPic, staff.Picture(face, 0, out _)) && picProblem?.Contains("missing.png") == true, "a row's picture file is used (and a missing one reported)");
+        using (var card0 = CardRenderer.RenderSide(badge, 0, 150, "", CardRenderer.ColorMode.Standard, staff, 0))
+        {
+            var px = card0.GetPixel((int)(465 / Card.W * card0.Width), (int)(70 / Card.H * card0.Height));
+            Check(px.G > 120 && px.R < 60, "the row's photo is printed in the picture item");
+        }
+        var mergeIssues = PrintForm.Check(badge, new PrintForm.Options("1", 2, new[] { 0 }, CardRenderer.ColorMode.Vivid, staff, 0));
+        Check(mergeIssues.Blocking.Count == 0 && mergeIssues.Warnings.Any(w => w.Contains("not found")) && !mergeIssues.Warnings.Any(w => w.Contains("{{")), "the print checks know the spreadsheet");
+
+        // print history
+        if (File.Exists(PrintHistory.FilePath)) File.Delete(PrintHistory.FilePath);
+        PrintHistory.Add(new PrintHistory.Entry { Time = DateTime.Now.AddMinutes(-5), Design = "A", Start = "JTG001", First = "JTG001", Last = "JTG005", Quantity = 5, Sides = "front and back", Result = "printed correctly" });
+        PrintHistory.Add(new PrintHistory.Entry { Time = DateTime.Now, Design = "B", Quantity = 1, Sides = "front only", Result = "printed" });
+        File.AppendAllText(PrintHistory.FilePath, "{ damaged\n");
+        var logged = PrintHistory.Load();
+        Check(logged.Count == 2 && logged[0].Design == "B" && logged[1].Numbers == "JTG001 → JTG005" && logged[1].Quantity == 5, "the print history keeps every run, newest first");
+
+        // template pictures
+        using (var thumb = TemplateForm.Thumbnail(jumper, 152)) Check(thumb.Width == 152 && thumb.Height == 96, "template pictures are drawn at the card's shape");
+
         // ── Printing, the TeamWork way: a printer per computer, straight to it ──
         // paper: card printers list their card sizes in portrait
         PaperSize P(string n, int w, int h) => new(n, w, h);
@@ -299,6 +358,17 @@ static class SelfTest
             canvas.Selected = canvas.Project.Elements[0][0];
             Application.DoEvents();
             Snap(main, Path.Combine(outDir, $"main-selected{tag}.png"));
+            if (mode is Theme.Mode.Light or Theme.Mode.Sunset)
+            {
+                // several items selected; a picture's properties
+                canvas.SetSelection(canvas.Project.Elements[0].Take(3)); Application.DoEvents();
+                Snap(main, Path.Combine(outDir, $"main-many{tag}.png"));
+                var pic = new Element { Type = "image", Src = canvas.Project.BackgroundImage(1), X = 330, Y = 60, W = 120, H = 120, Frame = "circle", Stroke = "#1f3b63", StrokeWidth = 2, Name = "Photo" };
+                canvas.Project.Elements[0].Add(pic); canvas.DesignChanged();
+                canvas.Selected = pic; Application.DoEvents();
+                Snap(main, Path.Combine(outDir, $"main-picture{tag}.png"));
+                canvas.Project.Elements[0].Remove(pic); canvas.Selected = null; canvas.DesignChanged();
+            }
             if (!dark)
             {
                 canvas.Side = 1; canvas.Selected = canvas.Project.Elements[0][3];
@@ -326,7 +396,27 @@ static class SelfTest
                 using (var tpl = new TemplateForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
                     tpl.Show(); Application.DoEvents();
+                    tpl.WaitForPictures(); for (int i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(10); }
                     Snap(tpl, Path.Combine(outDir, "templates.png"));
+                }
+                // the print dialog with a spreadsheet, and the print history
+                var mergeDir = Path.Combine(outDir, "merge"); Directory.CreateDirectory(mergeDir);
+                File.WriteAllText(Path.Combine(mergeDir, "staff.csv"), "Name,Department,Photo\nAnna Berg,Sales,anna.png\nBo Lind,Lab,bo.png\nCai Wu,Office,cai.png\n");
+                using (var withData = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                {
+                    withData.Show();
+                    withData.SetData(DataSource.Open(Path.Combine(mergeDir, "staff.csv")));
+                    var waitData = DateTime.Now.AddSeconds(8);
+                    while (DateTime.Now < waitData && withData.PreviewsShown < 2) { Application.DoEvents(); Thread.Sleep(20); }
+                    Application.DoEvents();
+                    Snap(withData, Path.Combine(outDir, "print-data.png"));
+                }
+                PrintHistory.Add(new PrintHistory.Entry { Time = DateTime.Now.AddDays(-1), Design = "Jumper Tag", Start = "JTH001", First = "JTH001", Last = "JTH010", Quantity = 10, Sides = "front and back", Printer = "Card Printer", Result = "printed correctly" });
+                PrintHistory.Add(new PrintHistory.Entry { Time = DateTime.Now, Design = "Staff badge", Quantity = 3, Sides = "front only", Printer = "Card Printer", DataFile = "staff.csv", FirstRow = 1, Result = "printed" });
+                using (var hist = new HistoryForm { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                {
+                    hist.Show(); Application.DoEvents();
+                    Snap(hist, Path.Combine(outDir, "history.png"));
                 }
                 var empty = new Project();
                 Storage.SaveCurrent(empty);
@@ -486,6 +576,71 @@ static class SelfTest
         double nx = canvas.Selected.X;
         Key(canvas, Keys.Right);
         Check(canvas.Selected.X > nx, "arrow keys nudge");
+
+        // ── Multi-select, snapping, copy/paste, zoom, typing on the card, picture framing ──
+        object CallWith(object o, string method, params object[] args) =>
+            o.GetType().GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public).Invoke(o, args);
+        var items = canvas.Project.Elements[0];
+        var a1 = items.First(e => e.Type == "text" && !e.Locked);
+        var a2 = items.Last(e => e.Type == "text" && !e.Locked && e != a1);
+        // a box drawn from empty card space selects what it touches
+        canvas.Selected = null; Application.DoEvents();
+        var pa = canvas.PointOf(a1);
+        var corner = new Point(Math.Max(2, pa.X - 200), Math.Max(2, pa.Y - 60));
+        Drag(canvas, corner, new Point(pa.X + 2, pa.Y + 2));
+        Check(canvas.Selection.Contains(a1), "a box drawn on the card selects the items it touches");
+        canvas.SetSelection(new[] { a1, a2 }); Application.DoEvents();
+        Check(FindAll<Caption>(main).Any(c => c.Text == "2 items"), "two selected items get the panel for several");
+        double a1x = a1.X, a2x = a2.X, a1y = a1.Y;
+        Drag(canvas, canvas.PointOf(a1), new Point(canvas.PointOf(a1).X + 20, canvas.PointOf(a1).Y + 7));
+        Check(Math.Abs((a1.X - a1x) - (a2.X - a2x)) < 0.01 && a1.X != a1x, "dragging moves all the selected items together");
+        Call(main, "Undo");
+        canvas.SetSelection(canvas.Project.Elements[0].Where(e => e.Id == a1.Id || e.Id == a2.Id)); Application.DoEvents();
+        a1 = canvas.Project.Elements[0].First(e => e.Id == a1.Id); a2 = canvas.Project.Elements[0].First(e => e.Id == a2.Id);
+        // align to each other
+        ClickControl(FindAll<FlatButton>(main).First(bt => bt.Text == "Left" && bt.Parent is FlowLayoutPanel));
+        Application.DoEvents();
+        a1 = canvas.Project.Elements[0].First(e => e.Id == a1.Id); a2 = canvas.Project.Elements[0].First(e => e.Id == a2.Id);
+        Check(Math.Abs(a1.X - a2.X) < 0.01, "Align left lines up the selected items");
+        // snapping: an item dragged near the card's centre lands on it exactly
+        canvas.Selected = a1; Application.DoEvents();
+        var c1 = canvas.PointOf(a1);
+        double target = Card.W / 2 - a1.W / 2 + 1.2;   // a little off the centre
+        var cardCentreX = canvas.PointOf(a1).X + (int)Math.Round((target - a1.X) * (double)FindUnit(canvas));
+        Drag(canvas, c1, new Point(cardCentreX, c1.Y));
+        Check(Math.Abs(a1.X + a1.W / 2 - Card.W / 2) < 0.01, "an item dragged near the card's centre snaps onto it");
+        Call(main, "Undo");
+        a1 = canvas.Project.Elements[0].First(e => e.Id == a1.Id);
+        // copy and paste
+        canvas.Selected = a1; Application.DoEvents();
+        int countBefore = canvas.Project.Elements[0].Count;
+        CallWith(main, "CopySelected", false);
+        Call(main, "Paste");
+        Check(canvas.Project.Elements[0].Count == countBefore + 1 && canvas.Selected != a1 && canvas.Selected.Text == a1.Text && canvas.Selected.Id != a1.Id, "copy and paste makes a copy beside the original");
+        SwitchSideForTest(main, 1);
+        int backBefore = canvas.Project.Elements[1].Count;
+        Call(main, "Paste");
+        Check(canvas.Project.Elements[1].Count == backBefore + 1, "items paste onto the other side");
+        SwitchSideForTest(main, 0);
+        // zoom around the pointer
+        CallWith(canvas, "ZoomAt", 2f, new Point(canvas.Width / 2, canvas.Height / 2));
+        Check(Math.Abs(canvas.Zoom - 2f) < 0.01 && FindAll<Caption>(main).Any(c => c.Text == "200%"), "Ctrl + wheel zooms (and the zoom control follows)");
+        CallWith(canvas, "ZoomAt", 1f, new Point(canvas.Width / 2, canvas.Height / 2));
+        // typing on the card
+        a1 = canvas.Project.Elements[0].First(e => e.Id == a1.Id);
+        canvas.BeginInlineEdit(a1); Application.DoEvents();
+        var typing = FindAll<TextBox>(canvas).FirstOrDefault();
+        if (typing != null) { typing.Text = "Typed on the card"; Application.DoEvents(); }
+        Check(typing != null && a1.Text == "Typed on the card" && canvas.IsTyping, "double-click text to type on the card");
+        canvas.EndInlineEdit();
+        // framing a picture
+        var framed = new Element { Type = "image", Src = Templates.All[0].Create().BackgroundImage(0), X = 300, Y = 100, W = 120, H = 120, Fit = "cover" };
+        canvas.Project.Elements[0].Add(framed); canvas.DesignChanged(); Application.DoEvents();
+        canvas.BeginCrop(framed); Application.DoEvents();
+        var fc = canvas.PointOf(framed);
+        Drag(canvas, fc, new Point(fc.X + 25, fc.Y));
+        Check(canvas.Cropping == framed && framed.CropX < 0, "dragging inside a framed picture moves the picture, not the frame");
+        canvas.EndCrop();
 
         Call(main, "SaveNow");
         var saved = ProjectFile.Parse(File.ReadAllText(Storage.CurrentFile), out _);
@@ -698,6 +853,10 @@ static class SelfTest
         File.WriteAllLines(Path.Combine(dir, "probe.log"), Log);
         return 0;
     }
+
+    static void ClickControl(Control c) { var p = new Point(c.Width / 2, c.Height / 2); Mouse(c, 0x0201, p, 1); Mouse(c, 0x0202, p); }
+    static float FindUnit(CardCanvas c) => (float)typeof(CardCanvas).GetProperty("UnitX", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(c);
+    static void SwitchSideForTest(MainForm m, int side) { typeof(MainForm).GetMethod("SwitchSide", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(m, new object[] { side }); Application.DoEvents(); }
 
     static IEnumerable<T> FindAll<T>(Control root) where T : Control
     {

@@ -54,10 +54,21 @@ The exe has non-interactive test modes. Run them with a scratch folder, never yo
 1. Choose a preset under **Card setup → Card size**, or enter a custom width and height in millimetres. Use **Landscape** or **Portrait** to swap the orientation.
 2. Switch between **Front** and **Back** to design each side.
 3. Use **Add** to add text, pictures, QR codes, card numbers (**No.**), barcodes or shapes. Select an item to change it in **Properties** on the right.
-4. On the card: drag to move (hold Shift to keep to one direction; the centre snaps to the card's centre lines), drag the square handles to resize (Shift on a corner keeps the proportions), and drag the round handle to rotate (Shift snaps to 15°). Arrow keys nudge (Shift: 10 steps), Delete removes, Ctrl+D duplicates, Escape deselects. Double-click a text item to edit its text.
-5. For text, set the font, size, colour, bold, italic, underline, strikethrough and alignment. **Size & position** sets width, height, left and top in millimetres, the angle and the opacity; **Align to card** places the item at an edge or the centre.
-6. **Lock** keeps an item from moving or resizing; its content can still be changed. The **Layers** list shows every item, top first; click the padlock to lock or unlock, and use ▲ ▼ to bring an item forward or send it back.
-7. Under **Background**, pick a colour or a picture for the current side. With a picture, choose **Fill card** (cover, crop the edges) or **Fit image** (show all).
+4. On the card:
+   - **Move:** drag (Shift keeps to one direction). Items **snap** to the card's edges and centre, the 3 mm safe area, and other items' edges and centres, with pink guide lines; hold **Alt** to place freely.
+   - **Resize:** drag the square handles (Shift on a corner keeps the proportions; dragged edges snap too). **Rotate:** drag the round handle (Shift: 15° steps).
+   - **Select several:** Shift- or Ctrl-click items (on the card or in **Layers**), or drag a box from empty card space. Drag any of them to move them all.
+   - **Type on the card:** double-click a text item (or select it and press Enter). Escape or Ctrl+Enter finishes.
+   - **Frame a photo:** double-click a picture, then drag the picture inside its frame and turn the wheel to zoom it. Enter finishes.
+   - **Right-click** for cut, copy, paste, duplicate, delete, lock, and bring forward / send back.
+5. **Properties** for one item: text (font, size, colour, bold, italic, underline, strikethrough, alignment, **outline**); shapes (fill, **gradient** to a second colour at any angle, **outline**, corner radius); pictures (fit, **frame: rectangle, rounded or circle**, zoom and position inside the frame, **border**). **Size & position** sets width, height, left and top in millimetres, the angle and the opacity; **Align to card** places the item at an edge or the centre.
+6. Properties for **several items**: line them up with each other (left, centre, right, top, middle, bottom), **spread them evenly** across or down, give them the same width or height, lock or unlock them all.
+7. **Lock** keeps an item from moving or resizing; its content can still be changed. The **Layers** list shows every item, top first; click the padlock to lock or unlock, and use ▲ ▼ (or Ctrl+] / Ctrl+[, with Shift for top / bottom) to change the stacking order.
+8. Under **Background**, pick a colour or a picture for the current side. With a picture, choose **Fill card** (cover, crop the edges) or **Fit image** (show all).
+
+**Zoom:** Ctrl + wheel over the card (25–400 %), the slider in the status bar, or **Fit** (Ctrl+0). A card larger than the view scrolls with the wheel (Shift + wheel: across), the middle mouse button, or Space + drag. **Safe area** shows or hides the dotted 3 mm safe area.
+
+**Copy and paste:** Ctrl+C / Ctrl+X / Ctrl+V copy items with their pictures, also to the other side, another design or another copy of Card Studio; text copied from another program pastes as a text item. Ctrl+A selects everything on the side.
 
 The look is the same "glass" style as TeamWork: frosted panels over a soft colour backdrop. **Theme** in the top bar picks **Same as Windows**, **Light**, **Dark**, or the gradient themes **Sunrise** (light) and **Sunset** (dark).
 
@@ -67,7 +78,7 @@ Pictures can be PNG, JPEG, BMP, GIF or TIFF. Photos taken sideways are turned up
 
 ## Templates
 
-Choose **Templates** to load a built-in template, such as **Jumper Tag** (a CR80 jumper tag with a purple-to-orange side bar, title, contact text and serial number on the front, and the jumper safety rules on the back), or to save the current design as a template. Saved templates go into `Card Studio Data\Templates` unless you choose another folder (for example a shared folder). The Jumper Tag's 1011 × 638 px background pictures are `templates/jumper-tag-front.png` and `-back.png`, embedded in the exe; its layout is in `src/Model/Templates.cs`.
+Choose **Templates** to see every built-in and saved template as a picture of its card, and load one, such as **Jumper Tag** (a CR80 jumper tag with a purple-to-orange side bar, title, contact text and serial number on the front, and the jumper safety rules on the back), or to save the current design as a template. Saved templates go into `Card Studio Data\Templates` unless you choose another folder (for example a shared folder). The Jumper Tag's 1011 × 638 px background pictures are `templates/jumper-tag-front.png` and `-back.png`, embedded in the exe; its layout is in `src/Model/Templates.cs`.
 
 ## Print cards
 
@@ -83,6 +94,18 @@ The dialog shows the first card (and the last one, for a run) exactly as it will
 After printing, Card Studio asks whether the cards printed correctly. Choose **Yes** and the card number moves on (after `JTG001` to `JTG005`, the next number is `JTG006`); choose **No** to keep the same number so you can print those cards again. The next number is remembered between sessions. To reprint a damaged card, type its number and print 1 card.
 
 To put the card number on a card, add a **No.** item, use `{{CardNo}}` in a text, QR or barcode item, or add a **Barcode** (a Code 128 barcode of `{{CardNo}}` by default). Text can also use `{{Year}}`, `{{YY}}`, `{{Month}}`, `{{Day}}` and `{{Today}}`, filled in with the date of printing. Placeholder names ignore case and punctuation: `{{Card No}}` and `{{card_no}}` work too.
+
+### Data merge: one card per spreadsheet row
+
+In **Print cards → Data merge**, choose **Spreadsheet…** and pick an Excel (.xlsx) or CSV file whose first row holds the column names. Each row becomes one card, numbered in sequence as usual; **Rows … to …** picks part of the sheet (up to 500 cards per run).
+
+- In a text, QR or barcode item, `{{Column name}}` shows that column, e.g. `{{First name}} {{Last name}}`. Names ignore case, spaces and punctuation, so `{{First name}}` matches a column called `FIRST_NAME`. A column wins over a date placeholder of the same name.
+- For photos, select a picture item and type `{{Photo}}` (any column name) in **Picture from spreadsheet column**. Each card then shows the picture file named in that column: a file name next to the spreadsheet, or a full path. Rows without a file keep the design's picture.
+- The preview shows the first and last cards of the run with their rows, and the checks report placeholders that match no column and photo files that can't be found.
+
+### Print history
+
+Every run is kept in **Print cards → History…**: when, which design, which card numbers (or spreadsheet rows), the sides, the printer, and whether you said the cards printed correctly. Choose a run and **Print again** to put its card number, quantity and sides back in the print dialog. The log is `print-history.jsonl` in the data folder.
 
 ### Printer on this computer
 

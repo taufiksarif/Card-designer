@@ -24,6 +24,10 @@ public class PrintForm : GlassForm
     readonly NumericUpDown offsetX, offsetY;
     readonly Caption printerNote;
     const string AskEachTime = "Ask each time (Windows print dialog)";
+    DataSource data;
+    readonly NumBox fromRow, toRow;
+    readonly Caption dataInfo;
+    readonly FlatButton clearData;
     /// <summary>Read once when the window opens: asking Windows can be slow with network printers.</summary>
     readonly List<string> installedPrinters = CardPrinter.InstalledPrinters();
     readonly ToolTip tips = new();
@@ -119,6 +123,27 @@ public class PrintForm : GlassForm
         };
 
         y += 86;
+        // Data merge: one card per spreadsheet row
+        Controls.Add(new Caption("Data merge", Theme.SmallBold).At(24, y));
+        var chooseData = new FlatButton("Spreadsheet…") { Quiet = false, Location = new Point(24, y + 18), Size = new Size(118, 28) };
+        tips.SetToolTip(chooseData, "Print one card per row of an Excel or CSV file. Use {{Column name}} in text, QR and barcode items; a picture item whose text is {{Column}} shows the picture file named there.");
+        chooseData.Click += (s, e) => ChooseData();
+        Controls.Add(chooseData);
+        dataInfo = new Caption("No spreadsheet: cards come from the design and the card number.", Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(150, y + 24), Size = new Size(420, 18) };
+        Controls.Add(dataInfo);
+        Controls.Add(new Caption("Rows", Theme.Small, Caption.Kind.Muted).At(580, y + 24));
+        fromRow = new NumBox { Location = new Point(616, y + 19), Width = 58, Minimum = 1, Maximum = 1, Value = 1, BorderStyle = BorderStyle.FixedSingle, Enabled = false };
+        Controls.Add(new Caption("to", Theme.Small, Caption.Kind.Muted).At(680, y + 24));
+        toRow = new NumBox { Location = new Point(700, y + 19), Width = 58, Minimum = 1, Maximum = 1, Value = 1, BorderStyle = BorderStyle.FixedSingle, Enabled = false };
+        Controls.AddRange(new Control[] { fromRow, toRow });
+        clearData = new FlatButton("✕") { Quiet = false, Location = new Point(766, y + 18), Size = new Size(30, 28), Enabled = false };
+        tips.SetToolTip(clearData, "Stop using the spreadsheet");
+        clearData.Click += (s, e) => { SetData(null); };
+        Controls.Add(clearData);
+        fromRow.ValueChanged += (s, e) => { if (toRow.Value < fromRow.Value) toRow.Value = fromRow.Value; ClampRows(); UpdateDialog(); };
+        toRow.ValueChanged += (s, e) => { if (fromRow.Value > toRow.Value) fromRow.Value = toRow.Value; ClampRows(); UpdateDialog(); };
+
+        y += 54;
         readiness = new GlassCard { Location = new Point(20, y - 4), Size = new Size(820, 60), Shadow = false, Radius = 12, Padding = new Padding(0), TintOf = () => readinessIssues ? Color.FromArgb(230, Theme.Warn) : Color.FromArgb(200, Theme.AccentSoft) };
         readinessTitle = new Caption("", Theme.SmallBold).At(16, 12);
         readinessText = new Caption("", Theme.Small) { AutoSize = false, Location = new Point(16, 29), Size = new Size(790, 20), AutoEllipsis = true };
@@ -131,7 +156,11 @@ public class PrintForm : GlassForm
         Controls.Add(preview);
 
         var foot = new SidePanel { Location = new Point(0, footY), Size = new Size(ClientSize.Width, 58), Edges = AnchorStyles.Top, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };   // stays at the bottom when a scaled window is capped to the screen
-        foot.Controls.Add(new Caption("Print alignment test checks the card size, the position and how the back lines up with the front.", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Location = new Point(24, 12), Size = new Size(430, 34) });
+        foot.Controls.Add(new Caption("Print alignment test checks the card size, the position and how the back lines up with the front.", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Location = new Point(24, 12), Size = new Size(330, 34) });
+        var history = new FlatButton("History…") { Location = new Point(362, 14), Size = new Size(96, 32), Quiet = false };
+        tips.SetToolTip(history, "Every print run: which card numbers, when, on which printer. Choose a run to print it again.");
+        history.Click += (s, e) => ShowHistory();
+        foot.Controls.Add(history);
         var calibration = new FlatButton("Print alignment test") { Location = new Point(466, 14), Size = new Size(150, 32), Quiet = false };
         calibration.Click += (s, e) => PrintCalibration();
         foot.Controls.Add(calibration);
@@ -162,9 +191,54 @@ public class PrintForm : GlassForm
         if (printButton.Enabled) printButton.Focus(); else number.Focus();
     }
 
-    public record Options(string Start, int Quantity, int[] Sides, CardRenderer.ColorMode Color);
-    Options Current() => new(number.Text.Trim(), (int)quantity.Value, frontOnly.Checked ? new[] { 0 } : new[] { 0, 1 },
-        extra.Checked ? CardRenderer.ColorMode.Extra : standard.Checked ? CardRenderer.ColorMode.Standard : CardRenderer.ColorMode.Vivid);
+    /// <param name="Data">With a spreadsheet: card i shows row FirstRow + i (0-based).</param>
+    public record Options(string Start, int Quantity, int[] Sides, CardRenderer.ColorMode Color, DataSource Data = null, int FirstRow = 0)
+    {
+        public int RowOf(int card) => FirstRow + card;
+    }
+    Options Current() => new(number.Text.Trim(), data != null ? (int)(toRow.Value - fromRow.Value + 1) : (int)quantity.Value, frontOnly.Checked ? new[] { 0 } : new[] { 0, 1 },
+        extra.Checked ? CardRenderer.ColorMode.Extra : standard.Checked ? CardRenderer.ColorMode.Standard : CardRenderer.ColorMode.Vivid,
+        data, data != null ? (int)fromRow.Value - 1 : 0);
+
+    // ── Data merge ──
+
+    void ChooseData()
+    {
+        using var dlg = new OpenFileDialog { Filter = "Spreadsheets|*.xlsx;*.xlsm;*.csv;*.txt|All files|*.*", Title = "Print one card per row" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try { SetData(DataSource.Open(dlg.FileName)); }
+        catch (UserError ex) { Msg.Error(this, ex.Message); }
+        catch (Exception ex) { Msg.Error(this, "That file can't be read: " + ex.Message); }
+    }
+
+    /// <summary>Uses a spreadsheet (one card per row in the chosen range), or none.</summary>
+    public void SetData(DataSource source)
+    {
+        data = source;
+        quantity.Enabled = source == null;
+        fromRow.Enabled = toRow.Enabled = clearData.Enabled = source != null;
+        if (source != null)
+        {
+            fromRow.Maximum = toRow.Maximum = source.Rows.Count;
+            fromRow.Value = 1;
+            toRow.Value = Math.Min(source.Rows.Count, Numbering.MaxQuantity);
+            dataInfo.Text = $"{Path.GetFileName(source.Path)} · {source.Rows.Count} row{(source.Rows.Count == 1 ? "" : "s")} · columns: {string.Join(", ", source.Headers)}";
+            dataInfo.ForeColor = Theme.Text;
+        }
+        else
+        {
+            dataInfo.Text = "No spreadsheet: cards come from the design and the card number.";
+            dataInfo.ForeColor = Theme.Muted;
+        }
+        tips.SetToolTip(dataInfo, dataInfo.Text);
+        UpdateDialog();
+    }
+
+    /// <summary>At most 500 cards per run.</summary>
+    void ClampRows()
+    {
+        if (toRow.Value - fromRow.Value + 1 > Numbering.MaxQuantity) toRow.Value = fromRow.Value + Numbering.MaxQuantity - 1;
+    }
 
     public record Issues(List<string> Blocking, List<string> Warnings, bool Numbered);
 
@@ -188,12 +262,22 @@ public class PrintForm : GlassForm
                 if (left < -0.5 || top < -0.5 || left + bw > Card.W + 0.5 || top + bh > Card.H + 0.5) warnings.Add($"{label} has content outside the card edge");
                 if (el.Type == "image" && !Images.CanDecode(el.Src)) blocking.Add($"{label} has a picture that can't be read");
                 if (blocking.Count > 0) continue;
-                var value = Numbering.ElementValue(el, firstNo);
+                Func<string, string> column = o.Data == null ? null : c => o.Data.Value(o.RowOf(0), c);
+                var value = Numbering.ElementValue(el, firstNo, column);
                 if (el.Type is "text" or "number" or "qr" or "barcode" && Numbering.UnfilledToken(value) is { } token) warnings.Add($"{label} has a field that won't be filled in: {token}");
                 if (el.Type == "barcode" && !CardRenderer.CanEncodeBarcode(value)) warnings.Add($"{label} has a barcode that can't be encoded");
                 if (el.Type == "qr" && Qr.Modules(value) == null) warnings.Add($"{label} has a QR code with too much content");
             }
             if (project.BackgroundImage(side) is { } bg && !Images.CanDecode(bg)) blocking.Add($"{label} background picture can't be read");
+            if (o.Data != null)
+                foreach (var el in elements.Where(e => o.Data.PictureColumn(e) != null))
+                {
+                    // every row's picture file must be there (only checked, not loaded)
+                    var column = o.Data.PictureColumn(el);
+                    var missing = Enumerable.Range(0, o.Quantity).Select(i => o.Data.Value(o.RowOf(i), column)).Where(n => !string.IsNullOrWhiteSpace(n))
+                        .Count(n => !File.Exists(Path.IsPathRooted(n) ? n : Path.Combine(Path.GetDirectoryName(o.Data.Path) ?? "", n)));
+                    if (missing > 0) warnings.Add($"{label}: {missing} picture file{(missing == 1 ? "" : "s")} from column {column} not found (the design's picture is used)");
+                }
         }
         return new Issues(blocking.Distinct().ToList(), warnings.Distinct().ToList(), numbered);
     }
@@ -201,10 +285,12 @@ public class PrintForm : GlassForm
     void UpdateDialog()
     {
         var o = Current();
+        if (o.Data != null && quantity.Value != o.Quantity) { quantity.Maximum = Math.Max(quantity.Maximum, o.Quantity); quantity.Value = o.Quantity; return; }   // shows the rows to print (its change calls back here)
         var (blocking, warnings, numbered) = Check(project, o);
         string first = numbered && blocking.Count == 0 ? Numbering.At(o.Start, 0) : "", last = numbered && blocking.Count == 0 ? Numbering.At(o.Start, o.Quantity - 1) : "";
         summary.Text = $"{o.Quantity} card{(o.Quantity == 1 ? "" : "s")} · {(o.Sides.Length == 1 ? "front only" : "front and back")}" +
                        (first != "" ? $" · {first}{(o.Quantity > 1 ? $" → {last}" : "")}" : "");
+        if (o.Data != null) summary.Text += $" · rows {o.FirstRow + 1}–{o.FirstRow + o.Quantity} of {Path.GetFileName(o.Data.Path)}";
         readinessTitle.Text = $"{project.Width:0.##} × {project.Height:0.##} mm card";
         readinessText.Text = blocking.Count > 0 ? string.Join(" · ", blocking) : warnings.Count > 0 ? "Review: " + string.Join(" · ", warnings) : "Ready to print.";
         tips.SetToolTip(readinessText, readinessText.Text);
@@ -263,7 +349,7 @@ public class PrintForm : GlassForm
             foreach (var job in jobs)
             {
                 if (cancel.IsCancellationRequested) break;
-                try { results.Add(new PreviewResult(job, CardRenderer.RenderSide(snapshot, job.Side, 150, job.Number, o.Color), null)); }
+                try { results.Add(new PreviewResult(job, CardRenderer.RenderSide(snapshot, job.Side, 150, job.Number, o.Color, o.Data, o.RowOf(job.Index)), null)); }
                 catch (Exception ex) { results.Add(new PreviewResult(job, null, ex.Message)); }
             }
             void Drop() { foreach (var r in results) r.Picture?.Dispose(); }
@@ -292,7 +378,8 @@ public class PrintForm : GlassForm
         {
             string no = card.First().Job.Number;
             var panel = new Panel { Width = preview.ClientSize.Width - Dpi.S(24), Height = 10, Margin = new Padding(0, 0, 0, Dpi.S(10)), BackColor = Color.Transparent };
-            panel.Controls.Add(new Caption($"Card {card.Key + 1} of {o.Quantity}{(no != "" ? $" · {no}" : "")}", Theme.SmallBold).At(0, 0));
+            string rowLabel = o.Data != null ? $" · row {o.RowOf(card.Key) + 1}" : "";
+            panel.Controls.Add(new Caption($"Card {card.Key + 1} of {o.Quantity}{(no != "" ? $" · {no}" : "")}{rowLabel}", Theme.SmallBold).At(0, 0));
             int x = 0, h = 0;
             foreach (var r in card)
             {
@@ -376,7 +463,8 @@ public class PrintForm : GlassForm
         var nums = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : "").ToArray();
         numbers = nums;
         // Sides without a card number are the same on every card: draw them once (at the printer's resolution).
-        var same = o.Sides.ToDictionary(s => s, s => !Numbering.UsesCardNumber(project, new[] { s }));
+        // (and nothing from a spreadsheet)
+        var same = o.Sides.ToDictionary(s => s, s => !Numbering.UsesCardNumber(project, new[] { s }) && (o.Data == null || !o.Data.UsedOn(project, s)));
         var reused = new Dictionary<(int side, int dpi), Bitmap>();
         int pagesPerCard = o.Sides.Length, count = o.Quantity * pagesPerCard;
         Bitmap Page(int i, int dpi)
@@ -387,7 +475,7 @@ public class PrintForm : GlassForm
                 if (!reused.TryGetValue((side, dpi), out var master)) reused[(side, dpi)] = master = CardRenderer.RenderSide(project, side, dpi, "", o.Color);
                 return new Bitmap(master);   // the printer disposes each page
             }
-            return CardRenderer.RenderSide(project, side, dpi, nums[card], o.Color);
+            return CardRenderer.RenderSide(project, side, dpi, nums[card], o.Color, o.Data, o.RowOf(card));
         }
         string range = numbered ? (o.Quantity == 1 ? nums[0] : $"{nums[0]} → {nums[^1]}") : "";
         try { return CardPrinter.Print(owner, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, target); }
@@ -404,16 +492,43 @@ public class PrintForm : GlassForm
         StopPreview();   // the preview and the printer use the same pictures: never both at once
         if (!Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers))) return;
         string range = numbered ? (o.Quantity == 1 ? numbers[0] : $"{numbers[0]} → {numbers[^1]}") : "";
+        string result = "printed";
         if (numbered)
         {
             string nextRaw = Numbering.RawAt(o.Start, o.Quantity);
             var answer = Msg.YesNo(this, $"Did {(o.Quantity == 1 ? "card" : $"all {o.Quantity} cards")} {range} print correctly?\n\n" +
                 $"Yes: the next card number becomes {Numbering.ExpandDates(nextRaw)}.\nNo: keep {numbers[0]} as the next number so {(o.Quantity == 1 ? "it" : "they")} can be printed again.");
-            if (answer == DialogResult.Yes) { number.Text = nextRaw; settings.NextCardNumber = nextRaw; }
+            if (answer == DialogResult.Yes) { number.Text = nextRaw; settings.NextCardNumber = nextRaw; result = "printed correctly"; }
+            else result = "to be printed again";
         }
+        // the print history: which cards went to which printer, and when
+        PrintHistory.Add(new PrintHistory.Entry
+        {
+            Time = DateTime.Now, Design = project.Name, Start = o.Start, First = numbered ? numbers[0] : "", Last = numbered ? numbers[^1] : "",
+            Quantity = o.Quantity, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
+            Printer = settings.ThisPc.Printer == "" ? "chosen in the Windows dialog" : settings.ThisPc.Printer, Computer = Environment.MachineName,
+            DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.FirstRow + 1 : 0, Result = result,
+        });
         settings.Save();
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    void ShowHistory()
+    {
+        using var f = new HistoryForm();
+        if (f.ShowDialog(this) != DialogResult.OK || f.Chosen is not { } run) return;
+        // put the run back in the dialog, to print it (or a part of it) again
+        if (run.Start != "") number.Text = run.Start;
+        if (data == null) quantity.Value = Math.Clamp(run.Quantity, 1, Numbering.MaxQuantity);
+        else if (run.FirstRow > 0 && run.FirstRow <= data.Rows.Count)
+        {
+            toRow.Value = data.Rows.Count; fromRow.Value = run.FirstRow;
+            toRow.Value = Math.Min(data.Rows.Count, run.FirstRow + run.Quantity - 1);
+        }
+        (run.Sides == "front only" ? frontOnly : bothSides).Checked = true;
+        UpdateDialog();
+        number.Focus();
     }
 
     void PrintCalibration()

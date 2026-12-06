@@ -1,18 +1,27 @@
 using CardStudio.Model;
+using CardStudio.Render;
 
 namespace CardStudio.UI;
 
-/// <summary>Built-in templates, and templates saved as files in a folder (the data folder's Templates folder
-/// unless another one is chosen). Loading one replaces the current design.</summary>
+/// <summary>
+/// Templates as a gallery: built-in templates and templates saved in a folder (the data folder's Templates folder
+/// unless another one is chosen), each shown as a small picture of its card's front, drawn in the background.
+/// Loading one replaces the current design.
+/// </summary>
 public class TemplateForm : GlassForm
 {
     readonly Project project;
     readonly Settings settings;
     readonly TextBox name;
     readonly Caption folderName, status;
-    readonly Panel savedList;
+    readonly Panel gallery;
     public Project Chosen;
     readonly ToolTip tips = new();
+    // card pictures already drawn, kept while the app runs: by template (and, for files, when they last changed)
+    static readonly Dictionary<string, Bitmap> Thumbs = new();
+    Task drawing = Task.CompletedTask;
+    bool closed;
+    const int TileW = 172, TileH = 190, ThumbW = 152, ThumbH = 96;
 
     string Folder => string.IsNullOrEmpty(settings.TemplateFolder) ? Storage.DefaultTemplateDir : settings.TemplateFolder;
 
@@ -20,87 +29,136 @@ public class TemplateForm : GlassForm
     {
         this.project = project; this.settings = settings;
         Text = "Templates";
-        Font = Theme.UiFont;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, Math.Min(600, Screen.PrimaryScreen.WorkingArea.Height - 60));
+        ClientSize = new Size(760, Math.Min(640, Screen.PrimaryScreen.WorkingArea.Height - 60));
 
         Controls.Add(new Caption("REUSE YOUR DESIGN", Theme.Eyebrow, Caption.Kind.Muted).At(24, 18));
         Controls.Add(new Caption("Templates", Theme.Title).At(22, 32));
 
         int y = 76;
-        Controls.Add(new Caption("BUILT-IN TEMPLATES", Theme.Eyebrow, Caption.Kind.Muted).At(24, y)); y += 18;
-        foreach (var t in Templates.All)
-        {
-            Controls.Add(Row(y, "★", t.Name, t.Description, "Load", () => LoadTemplate(t.Name, t.Create)));
-            y += 42;
-        }
-        y += 10;
-        Controls.Add(new SidePanel { Location = new Point(24, y), Size = new Size(512, 1), Edges = AnchorStyles.Top }); y += 14;
-
-        Controls.Add(new Caption("SAVE THIS DESIGN AS A TEMPLATE", Theme.Eyebrow, Caption.Kind.Muted).At(24, y)); y += 18;
-        name = new TextBox { Location = new Point(24, y), Width = 360, MaxLength = 80, Text = project.Name, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Segoe UI", 10f * Dpi.Boost) };
+        Controls.Add(new Caption("SAVE THIS DESIGN AS A TEMPLATE", Theme.Eyebrow, Caption.Kind.Muted).At(24, y));
+        name = new TextBox { Location = new Point(24, y + 18), Width = 370, MaxLength = 80, Text = project.Name, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Segoe UI", 10f * Dpi.Boost) };
         Controls.Add(name);
-        var save = new FlatButton("Save template") { Primary = true, Location = new Point(396, y - 2), Size = new Size(140, 30) };
+        var save = new FlatButton("Save template") { Primary = true, Location = new Point(404, y + 16), Size = new Size(140, 30) };
         save.Click += (s, e) => SaveTemplate();
         Controls.Add(save);
-        y += 36;
-        Controls.Add(new Caption("▰", new Font("Segoe UI Symbol", 12f * Dpi.Boost), Caption.Kind.Accent).At(24, y + 2));
-        folderName = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(48, y + 6), Size = new Size(330, 18) };
-        Controls.Add(folderName);
-        var choose = new FlatButton("Choose folder…") { Quiet = false, Location = new Point(396, y), Size = new Size(140, 30) };
+        var choose = new FlatButton("Choose folder…") { Quiet = false, Location = new Point(552, y + 16), Size = new Size(130, 30) };
         choose.Click += (s, e) => ChooseFolder();
         Controls.Add(choose);
-        y += 44;
-
-        Controls.Add(new Caption("SAVED TEMPLATES", Theme.Eyebrow, Caption.Kind.Muted).At(24, y));
-        var refresh = new FlatButton("Refresh") { Location = new Point(466, y - 7), Size = new Size(70, 26) };
-        refresh.Click += (s, e) => RefreshList();
+        var refresh = new FlatButton("↻") { Quiet = false, Location = new Point(690, y + 16), Size = new Size(46, 30) };
+        tips.SetToolTip(refresh, "Look in the folder again");
+        refresh.Click += (s, e) => RefreshGallery();
         Controls.Add(refresh);
-        y += 22;
-        savedList = new Panel { Location = new Point(18, y), Size = new Size(524, ClientSize.Height - y - 48), AutoScroll = true, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left };
-        Controls.Add(savedList);
-        status = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Location = new Point(24, ClientSize.Height - 34), Size = new Size(512, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+        Controls.Add(new Caption("▰", new Font("Segoe UI Symbol", 11f * Dpi.Boost), Caption.Kind.Accent).At(24, y + 52));
+        folderName = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(46, y + 55), Size = new Size(690, 18) };
+        Controls.Add(folderName);
+        y += 82;
+
+        gallery = new Panel { Location = new Point(16, y), Size = new Size(730, ClientSize.Height - y - 40), AutoScroll = true, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+        Controls.Add(gallery);
+        status = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Location = new Point(24, ClientSize.Height - 30), Size = new Size(712, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         Controls.Add(status);
         Dpi.ScaleForm(this);
         Theme.Apply(this);
-        RefreshList();
-        FormClosed += (s, e) => tips.Dispose();
+        RefreshGallery();
+        FormClosed += (s, e) => { closed = true; tips.Dispose(); };
     }
 
-    Control Row(int y, string icon, string title, string tip, string action, Action click, int x = 24, int width = 512)
-    {
-        var row = new SurfaceCard { Location = new Point(x, y), Size = new Size(width, 44), Shadow = false, Radius = 12, Padding = new Padding(0) };
-        row.Controls.Add(new Caption(icon, new Font("Segoe UI Symbol", 10f * Dpi.Boost), Caption.Kind.Accent).At(10, 8));
-        var t = new Caption(title, Theme.Bold) { AutoSize = false, AutoEllipsis = true, Location = new Point(34, 9), Size = new Size(width - 130, 20) };
-        row.Controls.Add(t);
-        if (tip != null) tips.SetToolTip(t, tip);
-        var b = new FlatButton(action) { Quiet = false, Location = new Point(width - 82, 3), Size = new Size(76, 30) };
-        b.Click += (s, e) => click();
-        row.Controls.Add(b);
-        return row;
-    }
-
-    void RefreshList()
+    /// <summary>Lists the built-in and saved templates as tiles in rows; their pictures follow as they are drawn.</summary>
+    void RefreshGallery()
     {
         folderName.Text = Folder;
         tips.SetToolTip(folderName, Folder);
-        foreach (Control c in savedList.Controls.Cast<Control>().ToList()) c.Dispose();
-        savedList.Controls.Clear();
+        gallery.SuspendLayout();
+        foreach (Control c in gallery.Controls.Cast<Control>().ToList()) c.Dispose();
+        gallery.Controls.Clear();
+        int y = 0;
+        y = Heading("BUILT-IN TEMPLATES", y);
+        y = Tiles(Templates.All.Select(t => (t.Name, "Built-in", t.Description, "builtin:" + t.Name, t.Create)).ToList(), y);
+        y = Heading("SAVED TEMPLATES", y + Dpi.S(6));
         List<(string Name, string Path)> files;
         try { files = Templates.InFolder(Folder); }
-        catch { status.Text = "This folder can't be read. Choose another one."; return; }
-        int y = 0;
-        foreach (var (n, path) in files)
+        catch { files = new(); status.Text = "This folder can't be read. Choose another one."; }
+        if (files.Count == 0)
+            gallery.Controls.Add(new Caption("No saved templates yet. Save your first one above.", Theme.Small, Caption.Kind.Muted) { Location = new Point(Dpi.S(8), y) });
+        else
+            Tiles(files.Select(f =>
+            {
+                var changed = File.GetLastWriteTime(f.Path);
+                var path = f.Path;
+                return (f.Name, changed.ToString("d"), path, $"file:{path}|{changed.Ticks}", (Func<Project>)(() => ProjectFile.Parse(File.ReadAllText(path), out _)));
+            }).ToList(), y);
+        gallery.ResumeLayout();
+        Theme.Apply(gallery);
+    }
+
+    int Heading(string text, int y)
+    {
+        gallery.Controls.Add(new Caption(text, Theme.Eyebrow, Caption.Kind.Muted) { Location = new Point(Dpi.S(8), y + Dpi.S(4)) });
+        return y + Dpi.S(24);
+    }
+
+    /// <summary>Lays tiles out in rows that fit the gallery's width; returns the y under them.</summary>
+    int Tiles(List<(string title, string detail, string tip, string key, Func<Project> create)> list, int y)
+    {
+        int perRow = Math.Max(1, (gallery.ClientSize.Width - Dpi.S(20)) / Dpi.S(TileW + 10));
+        for (int i = 0; i < list.Count; i++)
         {
-            var row = Row(y, "▧", n, path, "Load", () => LoadTemplate(n, () => ProjectFile.Parse(File.ReadAllText(path), out _)), x: 6, width: 494);
-            Dpi.Scale(row);   // made after the window was scaled
-            savedList.Controls.Add(row);
-            y += 40;
+            var (title, detail, tip, key, create) = list[i];
+            var tile = Tile(title, detail, tip, key, create);
+            tile.Location = new Point(Dpi.S(4) + (i % perRow) * Dpi.S(TileW + 10), y + (i / perRow) * Dpi.S(TileH + 10));
         }
-        if (files.Count == 0) savedList.Controls.Add(new Caption("No saved templates yet. Save your first one above.", Theme.Small, Caption.Kind.Muted).At(Dpi.S(6), Dpi.S(6)));
-        Theme.Apply(savedList);
+        int rows = (list.Count + perRow - 1) / perRow;
+        return y + rows * Dpi.S(TileH + 10);
+    }
+
+    Control Tile(string title, string detail, string tip, string key, Func<Project> create)
+    {
+        var tile = new SurfaceCard { Size = new Size(TileW, TileH), Shadow = false, Radius = 12, Padding = new Padding(0), Cursor = Cursors.Hand };
+        var pic = new PictureBox { Location = new Point(10, 10), Size = new Size(ThumbW, ThumbH), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Line };
+        var t = new Caption(title, Theme.Bold) { AutoSize = false, AutoEllipsis = true, Location = new Point(10, 114), Size = new Size(ThumbW, 20) };
+        var d = new Caption(detail, Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(10, 134), Size = new Size(ThumbW, 16) };
+        var load = new FlatButton("Load") { Quiet = false, Location = new Point(10, 152), Size = new Size(72, 28) };
+        load.Click += (s, e) => LoadTemplate(title, create);
+        pic.Click += (s, e) => LoadTemplate(title, create);
+        pic.Cursor = Cursors.Hand;
+        tips.SetToolTip(pic, tip);
+        tips.SetToolTip(t, tip);
+        tile.Controls.AddRange(new Control[] { pic, t, d, load });
+        Dpi.Scale(tile);   // made after the window was scaled
+        gallery.Controls.Add(tile);
+        if (Thumbs.TryGetValue(key, out var known)) { pic.Image = known; return tile; }
+        // drawn one after another in the background, then shown
+        int width = pic.Width;
+        drawing = drawing.ContinueWith(_ =>
+        {
+            Bitmap thumb = null;
+            try { thumb = Thumbnail(create(), width); } catch { }
+            if (closed) return;
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (thumb == null) return;
+                    lock (Thumbs) Thumbs[key] = thumb;
+                    if (!pic.IsDisposed) pic.Image = thumb;
+                });
+            }
+            catch { }
+        }, TaskScheduler.Default);
+        return tile;
+    }
+
+    /// <summary>A small picture of a design's front, as it prints.</summary>
+    public static Bitmap Thumbnail(Project p, int width)
+    {
+        int height = Math.Max(1, (int)Math.Round(width * p.Height / p.Width));
+        var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+        using var g = Graphics.FromImage(bmp);
+        CardRenderer.Draw(g, p, 0, width, height, el => el.Text, CardRenderer.Purpose.Print);
+        return bmp;
     }
 
     void LoadTemplate(string templateName, Func<Project> create)
@@ -118,7 +176,7 @@ public class TemplateForm : GlassForm
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         settings.TemplateFolder = dlg.SelectedPath;
         settings.Save();
-        RefreshList();
+        RefreshGallery();
         status.Text = "Folder ready. Templates saved here can be loaded on any computer that opens this folder.";
     }
 
@@ -134,10 +192,13 @@ public class TemplateForm : GlassForm
             Storage.WriteAtomic(path, ProjectFile.TemplateJson(project, n));
             status.Text = $"“{n}” saved.";
             status.ForeColor = Theme.Accent;
-            RefreshList();
+            RefreshGallery();
         }
         catch (Exception ex) { status.Text = "Could not save the template: " + ex.Message; status.ForeColor = Theme.Danger; }
     }
+
+    /// <summary>Waits for the pictures being drawn (tests).</summary>
+    public void WaitForPictures() { try { drawing.Wait(10000); } catch { } }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {

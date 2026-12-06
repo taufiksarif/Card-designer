@@ -20,6 +20,15 @@ public sealed class Element
     public string Font = Card.DefaultFont, Color = "#172224", Fill = "#dff0e9", Align = "left", Fit = "cover";
     public string Src;                       // image: a data: URL (the original file, full resolution)
     public string ShapeKind;                 // shape: rect, roundRect, ellipse, triangle, diamond, pentagon, hexagon, star
+    // Styling (new in the native app; the web version keeps these fields and ignores them):
+    public string Stroke;                    // outline colour of a shape, text or picture frame; null: none
+    public double StrokeWidth;               // outline width in canvas px
+    public string Fill2;                     // shape: second colour of a gradient fill; null: plain fill
+    public double GradientAngle = 90;        // shape: gradient direction in degrees (90: top to bottom)
+    // Picture framing:
+    public string Frame = "rect";            // image: rect, rounded (Radius) or circle
+    public double CropZoom = 1;              // image: zoom inside the frame (1: as fitted)
+    public double CropX, CropY;              // image: where the picture sits in the frame, -1 (left/top) … 1 (right/bottom)
 
     public bool IsText => Type is "text" or "number";
     public bool IsBold => Bold ?? Weight >= 600;
@@ -217,6 +226,14 @@ public static class ProjectFile
             Bold = Bool(o["bold"]),
             Italic = Bool(o["italic"]) == true, Underline = Bool(o["underline"]) == true, Strike = Bool(o["strike"]) == true,
             Locked = Bool(o["locked"]) == true,
+            Stroke = Colors.IsColor(Str(o["stroke"])) ? Str(o["stroke"]) : null,
+            StrokeWidth = Math.Clamp(Num(o["strokeWidth"], 0), 0, 40),
+            Fill2 = Colors.IsColor(Str(o["fill2"])) ? Str(o["fill2"]) : null,
+            GradientAngle = Num(o["gradientAngle"], 90) is var ga && double.IsFinite(ga) ? ga : 90,
+            Frame = Str(o["frame"]) is "rounded" or "circle" ? Str(o["frame"]) : "rect",
+            CropZoom = Math.Clamp(Num(o["cropZoom"], 1), 1, 8),
+            CropX = Math.Clamp(Num(o["cropX"], 0), -1, 1),
+            CropY = Math.Clamp(Num(o["cropY"], 0), -1, 1),
             Font = Card.FontChoices.Contains(font) || font != null && font.Length is > 0 and <= 100 && font.All(c => char.IsLetterOrDigit(c) || " ,'-".Contains(c)) ? font : Card.DefaultFont,
             Color = Colors.IsColor(Str(o["color"])) ? Str(o["color"]) : "#172224",
             Fill = Colors.IsColor(Str(o["fill"])) ? Str(o["fill"]) : "#dff0e9",
@@ -298,6 +315,10 @@ public static class ProjectFile
         if (e.Src != null) w.WriteString("src", picture != null ? picture(e.Src) : e.Src);
         if (e.ShapeKind != null) w.WriteString("shapeKind", e.ShapeKind);
         if (e.Locked) w.WriteBoolean("locked", true);
+        if (e.Stroke != null && e.StrokeWidth > 0) { w.WriteString("stroke", e.Stroke); w.WriteNumber("strokeWidth", e.StrokeWidth); }
+        if (e.Fill2 != null) { w.WriteString("fill2", e.Fill2); w.WriteNumber("gradientAngle", e.GradientAngle); }
+        if (e.Type == "image" && e.Frame != "rect") w.WriteString("frame", e.Frame);
+        if (e.Type == "image" && (e.CropZoom != 1 || e.CropX != 0 || e.CropY != 0)) { w.WriteNumber("cropZoom", Math.Round(e.CropZoom, 4)); w.WriteNumber("cropX", Math.Round(e.CropX, 4)); w.WriteNumber("cropY", Math.Round(e.CropY, 4)); }
         w.WriteEndObject();
     }
 

@@ -5,24 +5,39 @@ using CardStudio.Render;
 namespace CardStudio.UI;
 
 /// <summary>
-/// The card being designed. Click to select, drag to move (Shift keeps to one direction), drag the handles to
-/// resize (Shift on a corner keeps the proportions) or the round handle to rotate (Shift snaps to 15°). Arrow keys
-/// nudge, Delete removes, Escape deselects. Moving and resizing work in the element's own turned frame, so
-/// rotated items resize the way they look.
+/// The card being designed.
+/// <list type="bullet">
+/// <item>Click to select; Shift or Ctrl + click adds or removes; drag on empty card space to select with a box.</item>
+/// <item>Drag to move (Shift: straight; Alt: no snapping). Items snap to the card's edges and centre, the 3 mm safe
+/// area and other items' edges and centres, with guide lines.</item>
+/// <item>Handles resize one item (Shift on a corner keeps the proportions; edges snap too); the round handle rotates
+/// (Shift: 15° steps). Moving and resizing work in the item's own turned frame.</item>
+/// <item>Double-click text to type on the card; double-click a picture to frame it (drag the picture, wheel to zoom,
+/// Enter or Escape to finish).</item>
+/// <item>Ctrl + wheel zooms around the pointer (25–400 %); the wheel and Shift + wheel scroll a card larger than the
+/// view; the middle button drags it.</item>
+/// <item>Arrow keys nudge (Shift: 10), Delete removes, Escape deselects; right-click opens the item menu.</item>
+/// </list>
 /// </summary>
 public class CardCanvas : Control
 {
     public Project Project;
     public int Side;
     float zoom = 1;
+    PointF pan;
     Element selected, hover;
+    readonly List<Element> selection = new();
+    public bool ShowSafeArea = true;
+    public const double SafeMm = 3;
 
     public event Action SelectionChanged;
-    public event Action<string> Edited;        // a finished change: move, resize, rotate, nudge
-    public event Action Moving;                // during a drag: position fields can follow
+    public event Action<string> Edited;            // a finished change: move, resize, rotate, nudge, crop, text
+    public event Action Moving;                    // during a drag: position fields can follow
     public event Action AddTextRequested;
-    public event Action<Element> EditTextRequested;
     public event Action DeleteRequested;
+    public event Action<Point> ContextRequested;    // right-click (the selection is already updated)
+    public event Action<float> ZoomChanged;         // Ctrl + wheel
+    public event Action<Element, string> TextTyped; // typing on the card
 
     public CardCanvas()
     {
@@ -31,16 +46,90 @@ public class CardCanvas : Control
         TabStop = true;
     }
 
-    public float Zoom { get => zoom; set { zoom = value; Invalidate(); } }
+    // ── Selection ──
+
+    /// <summary>The item the properties panel shows: the only selected item, or the one clicked last.</summary>
     public Element Selected
     {
         get => selected;
-        set { if (selected == value) return; selected = value; Invalidate(); SelectionChanged?.Invoke(); }
+        set => SetSelection(value == null ? Array.Empty<Element>() : new[] { value }, value);
+    }
+    public IReadOnlyList<Element> Selection => selection;
+
+    public void SetSelection(IEnumerable<Element> items, Element primary = null)
+    {
+        var list = items.Where(e => e != null).Distinct().ToList();
+        primary ??= list.LastOrDefault();
+        if (list.Count == selection.Count && list.All(selection.Contains) && primary == selected) return;
+        EndCrop();
+        selection.Clear(); selection.AddRange(list);
+        selected = primary;
+        Invalidate();
+        SelectionChanged?.Invoke();
+    }
+
+    public void ToggleSelected(Element el)
+    {
+        var list = selection.ToList();
+        if (!list.Remove(el)) list.Add(el);
+        SetSelection(list, list.Contains(el) ? el : list.LastOrDefault());
+    }
+
+    bool IsSelected(Element e) => selection.Contains(e);
+
+    // ── Zoom and scrolling ──
+
+    public const float MinZoom = 0.25f, MaxZoom = 4f;
+    public float Zoom { get => zoom; set { zoom = Math.Clamp(value, MinZoom, MaxZoom); EndInlineEdit(); Invalidate(); } }
+
+    /// <summary>The zoom that fits the whole card in the view, in 5 % steps.</summary>
+    public float FitZoom()
+    {
+        var s = Card.CanvasSize(Project);
+        float z = Math.Min((Width - 60 * Dpi) / (s.Width * Dpi), (Height - 60 * Dpi) / (s.Height * Dpi));
+        return Math.Clamp((float)Math.Floor(z * 20) / 20, MinZoom, MaxZoom);
+    }
+
+    void ZoomAt(float newZoom, Point anchor)
+    {
+        newZoom = Math.Clamp((float)Math.Round(newZoom * 20) / 20, MinZoom, MaxZoom);
+        if (Math.Abs(newZoom - zoom) < 0.001f) return;
+        // keep the card point under the pointer in place
+        var o = Origin;
+        float ux = (anchor.X - o.X) / CardSize.Width, uy = (anchor.Y - o.Y) / CardSize.Height;
+        zoom = newZoom;
+        var size = CardSize;
+        var centred = new PointF((Width - size.Width) / 2, (Height - size.Height) / 2);
+        pan = new PointF(anchor.X - ux * size.Width - centred.X, anchor.Y - uy * size.Height - centred.Y);
+        EndInlineEdit();
+        Invalidate();
+        ZoomChanged?.Invoke(zoom);
     }
 
     float Dpi => CardStudio.UI.Dpi.F;   // the same scale as the rest of the window
     SizeF CardSize { get { var s = Card.CanvasSize(Project); return new SizeF(s.Width * zoom * Dpi, s.Height * zoom * Dpi); } }
-    PointF Origin { get { var s = CardSize; return new PointF((float)Math.Round((Width - s.Width) / 2), (float)Math.Round((Height - s.Height) / 2)); } }
+
+    /// <summary>The card's top-left corner: centred while it fits, else where it was scrolled to (kept in view).</summary>
+    PointF Origin
+    {
+        get
+        {
+            var s = CardSize;
+            float m = 24 * Dpi;
+            float Axis(float client, float size, ref float p)
+            {
+                float centred = (client - size) / 2;
+                if (size <= client - 2 * m) { p = 0; return (float)Math.Round(centred); }
+                p = Math.Clamp(p, client - size - m - centred, m - centred);
+                return (float)Math.Round(centred + p);
+            }
+            float px = pan.X, py = pan.Y;
+            float x = Axis(Width, s.Width, ref px), y = Axis(Height, s.Height, ref py);
+            pan = new PointF(px, py);
+            return new PointF(x, y);
+        }
+    }
+    bool Scrollable => CardSize.Width > Width - 48 * Dpi || CardSize.Height > Height - 48 * Dpi;
     float UnitX => CardSize.Width / (float)Card.W;
     float UnitY => CardSize.Height / (float)Card.H;
 
@@ -60,6 +149,16 @@ public class CardCanvas : Control
     /// <summary>Where an element's centre, or one of its handles, is on screen (for tests).</summary>
     public Point PointOf(Element e, string handle = null) => Point.Round(handle == null ? Center(e) : handle == "rotate" ? ToScreen(e, RotateHandleLocal(e)) : ToScreen(e, HandleLocal(e, handle)));
 
+    /// <summary>An element's box on screen, ignoring its turn.</summary>
+    RectangleF ScreenBox(Element e) { var c = Center(e); var h = Half(e); return new RectangleF(c.X - h.Width, c.Y - h.Height, 2 * h.Width, 2 * h.Height); }
+
+    /// <summary>The box around an element as drawn (its turned corners), in card units.</summary>
+    static RectangleF TurnedBounds(Element e)
+    {
+        double a = e.Angle * Math.PI / 180, bw = Math.Abs(e.W * Math.Cos(a)) + Math.Abs(e.H * Math.Sin(a)), bh = Math.Abs(e.W * Math.Sin(a)) + Math.Abs(e.H * Math.Cos(a));
+        return new RectangleF((float)(e.X + (e.W - bw) / 2), (float)(e.Y + (e.H - bh) / 2), (float)bw, (float)bh);
+    }
+
     bool Hit(Element e, Point p, float slack = 2)
     {
         var l = ToLocal(e, p); var h = Half(e);
@@ -74,9 +173,11 @@ public class CardCanvas : Control
     }
     PointF RotateHandleLocal(Element e) => new(0, -Half(e).Height - 22 * Dpi);
 
+    bool SingleEditable => selection.Count == 1 && selected != null && !selected.Locked && cropping == null;
+
     string HandleAt(Point p)
     {
-        if (selected == null || selected.Locked) return null;
+        if (!SingleEditable) return null;
         float r = 6 * Dpi;
         var rot = ToScreen(selected, RotateHandleLocal(selected));
         if (Dist(rot, p) <= r + 1) return "rotate";
@@ -107,7 +208,6 @@ public class CardCanvas : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-
         if (Project == null) return;
         var o = Origin; var size = CardSize;
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -127,18 +227,48 @@ public class CardCanvas : Control
         using (var ep = Theme.Round(new RectangleF(o.X - 0.5f, o.Y - 0.5f, size.Width, size.Height), 5 * Dpi))
             g.DrawPath(edge, ep);
 
-        if (Project.Elements[Side].Count == 0) PaintEmptyPrompt(g, o, size);
-        if (guideX != null || guideY != null)
+        if (ShowSafeArea)
         {
-            using var pen = new Pen(Color.FromArgb(200, 0xE0, 0x3E, 0x8C), 1) { DashStyle = DashStyle.Dash };
-            if (guideX != null) g.DrawLine(pen, guideX.Value, o.Y, guideX.Value, o.Y + size.Height);
-            if (guideY != null) g.DrawLine(pen, o.X, guideY.Value, o.X + size.Width, guideY.Value);
+            // the 3 mm safe area: keep important text inside it
+            float mx = (float)(SafeMm / Project.Width) * size.Width, my = (float)(SafeMm / Project.Height) * size.Height;
+            using var pen = new Pen(Color.FromArgb(110, Theme.Accent), 1) { DashStyle = DashStyle.Dot };
+            g.DrawRectangle(pen, o.X + mx, o.Y + my, size.Width - 2 * mx, size.Height - 2 * my);
         }
-        if (hover != null && hover != selected) Outline(g, hover, Color.FromArgb(150, Theme.Selection), false);
-        if (selected != null && Project.Elements[Side].Contains(selected))
+        if (Project.Elements[Side].Count == 0) PaintEmptyPrompt(g, o, size);
+        if (guidesX.Count + guidesY.Count > 0)
         {
-            Outline(g, selected, Theme.Selection, selected.Locked);
-            if (!selected.Locked) Handles(g, selected);
+            using var pen = new Pen(Color.FromArgb(220, 0xE0, 0x3E, 0x8C), 1) { DashStyle = DashStyle.Dash };
+            foreach (var x in guidesX) g.DrawLine(pen, x, o.Y - 8 * Dpi, x, o.Y + size.Height + 8 * Dpi);
+            foreach (var y in guidesY) g.DrawLine(pen, o.X - 8 * Dpi, y, o.X + size.Width + 8 * Dpi, y);
+        }
+        if (hover != null && !IsSelected(hover)) Outline(g, hover, Color.FromArgb(150, Theme.Selection), false);
+        foreach (var el in selection.Where(Project.Elements[Side].Contains))
+            Outline(g, el, el == selected || selection.Count == 1 ? Theme.Selection : Color.FromArgb(190, Theme.Selection), el.Locked);
+        if (SingleEditable && Project.Elements[Side].Contains(selected)) Handles(g, selected);
+        if (cropping != null) PaintCropHint(g);
+        if (marquee != null)
+        {
+            var r = marquee.Value;
+            using var fill = new SolidBrush(Color.FromArgb(28, Theme.Selection));
+            using var pen = new Pen(Color.FromArgb(200, Theme.Selection), 1) { DashStyle = DashStyle.Dash };
+            g.FillRectangle(fill, r);
+            g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
+        }
+        if (Scrollable) PaintScrollHints(g, o, size);
+    }
+
+    void PaintScrollHints(Graphics g, PointF o, SizeF size)
+    {
+        using var b = new SolidBrush(Color.FromArgb(110, Theme.Muted));
+        if (size.Width > Width)
+        {
+            float w = Width * Width / size.Width, x = -o.X / size.Width * Width;
+            using var p = Theme.Round(new RectangleF(x, Height - 6 * Dpi, w, 4 * Dpi), 2 * Dpi); g.FillPath(b, p);
+        }
+        if (size.Height > Height)
+        {
+            float h = Height * Height / size.Height, y = -o.Y / size.Height * Height;
+            using var p = Theme.Round(new RectangleF(Width - 6 * Dpi, y, 4 * Dpi, h), 2 * Dpi); g.FillPath(b, p);
         }
     }
 
@@ -219,9 +349,10 @@ public class CardCanvas : Control
     public int CardDraws;
 
     // ── Drawing while dragging ──
-    // Redrawing every picture, text and code on each mouse move made drags stutter on busy cards. While an item is
+    // Redrawing every picture, text and code on each mouse move made drags stutter on busy cards. While one item is
     // dragged, everything under it and everything over it are drawn once into two pictures; each frame then only
-    // draws those two and the moving item between them (so the stacking order stays right).
+    // draws those two and the moving item between them (so the stacking order stays right). Several items: the
+    // card is drawn live (it is fast enough; the layers only pay off for one).
     Bitmap below, above;
     Element layersFor;
     SizeF layersSize;
@@ -229,20 +360,22 @@ public class CardCanvas : Control
     void DrawCard(Graphics g, SizeF size)
     {
         var list = Project.Elements[Side];
-        if (mode == Mode.None || selected == null || !list.Contains(selected))
+        bool dragging = mode is Mode.Move or Mode.Resize or Mode.Rotate or Mode.Crop;
+        if (!dragging) { DropLayers(); DrawWholeCard(g, size); return; }
+        var moving = mode == Mode.Crop ? cropping : selected;
+        if (selection.Count > 1 || moving == null || !list.Contains(moving))
         {
-            DropLayers();
-            DrawWholeCard(g, size);
+            CardRenderer.Draw(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor);
             return;
         }
-        if (below == null || layersFor != selected || layersSize != size) BuildLayers(size, list);
+        if (below == null || layersFor != moving || layersSize != size) BuildLayers(size, list, moving);
         var dest = new Rectangle(0, 0, below.Width, below.Height);
         var st = g.Save();
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         g.DrawImage(below, dest);
         g.Restore(st);
-        CardRenderer.DrawElements(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor, new[] { selected });
+        CardRenderer.DrawElements(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor, new[] { moving });
         st = g.Save();
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
         g.PixelOffsetMode = PixelOffsetMode.Half;
@@ -250,10 +383,10 @@ public class CardCanvas : Control
         g.Restore(st);
     }
 
-    void BuildLayers(SizeF size, List<Element> list)
+    void BuildLayers(SizeF size, List<Element> list, Element moving)
     {
         DropLayers();
-        int w = Math.Max(1, (int)Math.Ceiling(size.Width)), h = Math.Max(1, (int)Math.Ceiling(size.Height)), index = list.IndexOf(selected);
+        int w = Math.Max(1, (int)Math.Ceiling(size.Width)), h = Math.Max(1, (int)Math.Ceiling(size.Height)), index = list.IndexOf(moving);
         below = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         above = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(below))
@@ -266,7 +399,7 @@ public class CardCanvas : Control
             g.Clear(Color.Transparent);
             CardRenderer.DrawElements(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor, list.Skip(index + 1));
         }
-        layersFor = selected;
+        layersFor = moving;
         layersSize = size;
     }
 
@@ -281,45 +414,83 @@ public class CardCanvas : Control
 
     // ── Mouse ──
 
-    enum Mode { None, Move, Resize, Rotate }
+    enum Mode { None, Move, Resize, Rotate, Marquee, Pan, Crop }
     Mode mode;
     string resizeDir;
     Point downAt;
-    Element start;          // the element as it was when the drag began
+    Dictionary<Element, Element> starts = new();   // each moving element as it was when the drag began
+    Element start;                                 // the resized / rotated / framed element as it began
     bool changed;
-    float? guideX, guideY;
+    readonly List<float> guidesX = new(), guidesY = new();
+    RectangleF? marquee;
+    List<Element> marqueeBase;
+    PointF panStart;
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        Focus();
-        if (e.Button != MouseButtons.Left || Project == null) return;
+        if (inline == null) Focus();
+        if (Project == null) return;
+        if (e.Button == MouseButtons.Middle || e.Button == MouseButtons.Left && spaceDown)
+        {
+            mode = Mode.Pan; downAt = e.Location; panStart = pan; Capture = true; Cursor = Cursors.SizeAll;
+            return;
+        }
+        var hit = ElementAt(e.Location);
+        if (e.Button == MouseButtons.Right)
+        {
+            EndInlineEdit();
+            if (hit != null && !IsSelected(hit)) Selected = hit;
+            ContextRequested?.Invoke(e.Location);
+            return;
+        }
+        if (e.Button != MouseButtons.Left) return;
+        EndInlineEdit();
         if (Project.Elements[Side].Count == 0 && AddTextButton.Contains(e.Location)) { AddTextRequested?.Invoke(); return; }
+        downAt = e.Location;
+        changed = false;
+        if (cropping != null)
+        {
+            if (Hit(cropping, e.Location)) { mode = Mode.Crop; start = cropping.Clone(); Capture = true; DropLayers(); return; }
+            EndCrop();
+        }
         var handle = HandleAt(e.Location);
         if (handle != null)
         {
             mode = handle == "rotate" ? Mode.Rotate : Mode.Resize;
             resizeDir = handle;
+            start = selected.Clone();
         }
         else
         {
-            var hit = selected != null && Hit(selected, e.Location) ? selected : ElementAt(e.Location);
-            Selected = hit;
-            if (hit == null) return;
-            mode = hit.Locked ? Mode.None : Mode.Move;
+            bool add = (ModifierKeys & (Keys.Shift | Keys.Control)) != 0;
+            if (hit == null)
+            {
+                // a box selection from empty card space (or around the card)
+                marqueeBase = add ? selection.ToList() : new List<Element>();
+                if (!add) Selected = null;
+                mode = Mode.Marquee;
+                Capture = true;
+                return;
+            }
+            if (add) { ToggleSelected(hit); return; }
+            if (!IsSelected(hit)) Selected = hit;
+            else if (selected != hit) SetSelection(selection, hit);
+            if (selection.All(s => s.Locked)) return;
+            mode = Mode.Move;
+            starts = selection.Where(s => !s.Locked).ToDictionary(s => s, s => s.Clone());
         }
-        if (mode == Mode.None) return;
-        downAt = e.Location;
-        start = selected.Clone();
         DropLayers();
-        changed = false;
         Capture = true;
     }
 
     protected override void OnMouseDoubleClick(MouseEventArgs e)
     {
         base.OnMouseDoubleClick(e);
-        if (selected != null && Hit(selected, e.Location)) EditTextRequested?.Invoke(selected);
+        var hit = ElementAt(e.Location);
+        if (hit == null || e.Button != MouseButtons.Left) return;
+        if (hit.IsText) BeginInlineEdit(hit);
+        else if (hit.Type == "image" && !hit.Locked) BeginCrop(hit);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -331,17 +502,35 @@ public class CardCanvas : Control
             var handle = HandleAt(e.Location);
             var over = ElementAt(e.Location);
             if (over != hover) { hover = over; Invalidate(); }
-            Cursor = handle == "rotate" ? Cursors.Hand : handle != null ? ResizeCursor(handle, selected.Angle)
-                : over != null ? (over.Locked ? Cursors.Default : Cursors.SizeAll)
+            Cursor = spaceDown ? Cursors.SizeAll
+                : cropping != null && Hit(cropping, e.Location) ? Cursors.SizeAll
+                : handle == "rotate" ? Cursors.Hand : handle != null ? ResizeCursor(handle, selected.Angle)
+                : over != null ? (over.Locked ? Cursors.Default : over.IsText ? Cursors.SizeAll : Cursors.SizeAll)
                 : Project.Elements[Side].Count == 0 && AddTextButton.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
+            return;
+        }
+        if (mode == Mode.Pan)
+        {
+            pan = new PointF(panStart.X + e.X - downAt.X, panStart.Y + e.Y - downAt.Y);
+            Invalidate();
+            return;
+        }
+        if (mode == Mode.Marquee)
+        {
+            var r = RectangleF.FromLTRB(Math.Min(downAt.X, e.X), Math.Min(downAt.Y, e.Y), Math.Max(downAt.X, e.X), Math.Max(downAt.Y, e.Y));
+            marquee = r;
+            var inside = Project.Elements[Side].Where(el => ScreenBox(el).IntersectsWith(r));
+            SetSelection(marqueeBase.Concat(inside).Distinct());
+            Invalidate();
             return;
         }
         if (!changed && Math.Abs(e.X - downAt.X) + Math.Abs(e.Y - downAt.Y) < 2) return;
         changed = true;
-        bool shift = ModifierKeys.HasFlag(Keys.Shift);
-        if (mode == Mode.Move) DragMove(e.Location, shift);
-        else if (mode == Mode.Resize) DragResize(e.Location, shift);
-        else DragRotate(e.Location, shift);
+        bool shift = ModifierKeys.HasFlag(Keys.Shift), snap = !ModifierKeys.HasFlag(Keys.Alt);
+        if (mode == Mode.Move) DragMove(e.Location, shift, snap);
+        else if (mode == Mode.Resize) DragResize(e.Location, shift, snap);
+        else if (mode == Mode.Rotate) DragRotate(e.Location, shift);
+        else if (mode == Mode.Crop) DragCrop(e.Location);
         Invalidate();
         Moving?.Invoke();
     }
@@ -353,13 +542,37 @@ public class CardCanvas : Control
         var finished = mode;
         mode = Mode.None;
         Capture = false;
+        Cursor = Cursors.Default;
         DropLayers();
-        guideX = guideY = null;
+        guidesX.Clear(); guidesY.Clear();
+        marquee = null;
         Invalidate();
-        if (changed) Edited?.Invoke(finished == Mode.Move ? "move" : finished == Mode.Resize ? "resize" : "rotate");
+        if (changed && finished is Mode.Move or Mode.Resize or Mode.Rotate or Mode.Crop)
+            Edited?.Invoke(finished switch { Mode.Move => "move", Mode.Resize => "resize", Mode.Rotate => "rotate", _ => "crop:" + cropping?.Id });
     }
 
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hover != null) { hover = null; Invalidate(); } }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (Project == null) return;
+        int notches = e.Delta / 120;
+        if (ModifierKeys.HasFlag(Keys.Control)) { ZoomAt(zoom + notches * 0.1f, e.Location); return; }
+        if (cropping != null && Hit(cropping, e.Location))
+        {
+            // zoom the picture inside its frame
+            cropping.CropZoom = Math.Clamp(cropping.CropZoom * Math.Pow(1.1, notches), 1, 8);
+            DesignChanged();
+            Edited?.Invoke("crop:" + cropping.Id);
+            return;
+        }
+        if (!Scrollable) return;
+        float step = 60 * Dpi * notches;
+        if (ModifierKeys.HasFlag(Keys.Shift)) pan.X += step; else pan.Y += step;
+        EndInlineEdit();
+        Invalidate();
+    }
 
     static Cursor ResizeCursor(string dir, double angle)
     {
@@ -368,26 +581,71 @@ public class CardCanvas : Control
         return a < 22.5 || a >= 157.5 ? Cursors.SizeWE : a < 67.5 ? Cursors.SizeNWSE : a < 112.5 ? Cursors.SizeNS : Cursors.SizeNESW;
     }
 
-    void DragMove(Point p, bool shift)
+    // ── Snapping ──
+
+    /// <summary>Lines items snap to, in card units: the card's edges and centre, the safe area, and the edges and
+    /// centres of items that aren't moving.</summary>
+    (List<double> xs, List<double> ys) SnapLines(IEnumerable<Element> moving)
+    {
+        double sx = SafeMm / Project.Width * Card.W, sy = SafeMm / Project.Height * Card.H;
+        var xs = new List<double> { 0, Card.W / 2, Card.W, sx, Card.W - sx };
+        var ys = new List<double> { 0, Card.H / 2, Card.H, sy, Card.H - sy };
+        var set = moving.ToHashSet();
+        foreach (var el in Project.Elements[Side].Where(el => !set.Contains(el)))
+        {
+            var b = TurnedBounds(el);
+            xs.AddRange(new double[] { b.Left, b.Left + b.Width / 2, b.Right });
+            ys.AddRange(new double[] { b.Top, b.Top + b.Height / 2, b.Bottom });
+        }
+        return (xs, ys);
+    }
+
+    /// <summary>The shift that brings one of <paramref name="edges"/> onto the nearest line within reach, or 0.</summary>
+    static double Snap(double[] edges, List<double> lines, double reach, out double? line)
+    {
+        double best = reach; line = null; double shift = 0;
+        foreach (var e in edges)
+            foreach (var l in lines)
+            {
+                double d = Math.Abs(l - e);
+                if (d < best) { best = d; shift = l - e; line = l; }
+            }
+        return shift;
+    }
+
+    void ShowGuide(double? x, double? y)
+    {
+        var o = Origin;
+        if (x != null) guidesX.Add(o.X + (float)x.Value * UnitX);
+        if (y != null) guidesY.Add(o.Y + (float)y.Value * UnitY);
+    }
+
+    void DragMove(Point p, bool shift, bool snap)
     {
         float dx = p.X - downAt.X, dy = p.Y - downAt.Y;
         if (shift) { if (Math.Abs(dx) > Math.Abs(dy)) dy = 0; else dx = 0; }
-        double x = start.X + dx / UnitX, y = start.Y + dy / UnitY;
-        // snap the centre to the card's centre lines
-        guideX = guideY = null;
-        double snapX = 5 / UnitX, snapY = 5 / UnitY, cx = x + start.W / 2, cy = y + start.H / 2;
-        var o = Origin;
-        if (Math.Abs(cx - Card.W / 2) < snapX) { x = Card.W / 2 - start.W / 2; guideX = o.X + CardSize.Width / 2; }
-        if (Math.Abs(cy - Card.H / 2) < snapY) { y = Card.H / 2 - start.H / 2; guideY = o.Y + CardSize.Height / 2; }
-        if (start.Angle % 360 == 0)   // keep unturned items on the card, like the web version
+        double mx = dx / UnitX, my = dy / UnitY;
+        guidesX.Clear(); guidesY.Clear();
+        // the moving group's box
+        var boxes = starts.Values.Select(TurnedBounds).ToList();
+        double left = boxes.Min(b => b.Left) + mx, top = boxes.Min(b => b.Top) + my, right = boxes.Max(b => b.Right) + mx, bottom = boxes.Max(b => b.Bottom) + my;
+        if (snap)
         {
-            x = Math.Max(0, Math.Min(Card.W - start.W, x));
-            y = Math.Max(0, Math.Min(Card.H - start.H, y));
+            var (xs, ys) = SnapLines(starts.Keys);
+            if (!(shift && dx == 0)) { mx += Snap(new[] { left, (left + right) / 2, right }, xs, 5 / UnitX, out var gx); ShowGuide(gx, null); }
+            if (!(shift && dy == 0)) { my += Snap(new[] { top, (top + bottom) / 2, bottom }, ys, 5 / UnitY, out var gy); ShowGuide(null, gy); }
         }
-        selected.X = x; selected.Y = y;
+        // keep the group on the card when nothing in it is turned, like the web version
+        if (starts.Values.All(s => s.Angle % 360 == 0))
+        {
+            double l0 = boxes.Min(b => b.Left), t0 = boxes.Min(b => b.Top), r0 = boxes.Max(b => b.Right), b0 = boxes.Max(b => b.Bottom);
+            mx = Math.Clamp(mx, Math.Min(0, -l0), Math.Max(0, Card.W - r0));
+            my = Math.Clamp(my, Math.Min(0, -t0), Math.Max(0, Card.H - b0));
+        }
+        foreach (var (el, s) in starts) { el.X = s.X + mx; el.Y = s.Y + my; }
     }
 
-    void DragResize(Point p, bool shift)
+    void DragResize(Point p, bool shift, bool snap)
     {
         // Work in the element's own frame, in screen pixels: the opposite side or corner stays where it is.
         float ux = UnitX, uy = UnitY, hw = (float)start.W * ux / 2, hh = (float)start.H * uy / 2;
@@ -408,8 +666,19 @@ public class CardCanvas : Control
         var shiftC = Rotate(new PointF((l + r) / 2, (t + b) / 2), start.Angle);
         double nw = (r - l) / ux, nh = (b - t) / uy, ncx = (c0.X + shiftC.X) / ux, ncy = (c0.Y + shiftC.Y) / uy;
         double nx = ncx - nw / 2, ny = ncy - nh / 2;
-        if (start.Angle % 360 == 0)   // keep unturned items on the card
+        guidesX.Clear(); guidesY.Clear();
+        if (start.Angle % 360 == 0)
         {
+            if (snap && !(shift && resizeDir.Length == 2))
+            {
+                // the edges being dragged snap to lines too
+                var (xs, ys) = SnapLines(new[] { selected });
+                if (resizeDir.Contains('e')) { double s = Snap(new[] { nx + nw }, xs, 5 / ux, out var gx); nw += s; ShowGuide(gx, null); }
+                if (resizeDir.Contains('w')) { double s = Snap(new[] { nx }, xs, 5 / ux, out var gx); nx += s; nw -= s; ShowGuide(gx, null); }
+                if (resizeDir.Contains('s')) { double s = Snap(new[] { ny + nh }, ys, 5 / uy, out var gy); nh += s; ShowGuide(null, gy); }
+                if (resizeDir.Contains('n')) { double s = Snap(new[] { ny }, ys, 5 / uy, out var gy); ny += s; nh -= s; ShowGuide(null, gy); }
+            }
+            // keep unturned items on the card
             if (nx < 0) { nw += nx; nx = 0; }
             if (ny < 0) { nh += ny; ny = 0; }
             nw = Math.Min(nw, Card.W - nx);
@@ -428,25 +697,141 @@ public class CardCanvas : Control
         selected.Angle = a;
     }
 
+    // ── Framing a picture ──
+
+    Element cropping;
+    public Element Cropping => cropping;
+
+    public void BeginCrop(Element el)
+    {
+        if (el?.Type != "image") return;
+        EndInlineEdit();
+        if (!IsSelected(el) || selection.Count != 1) Selected = el;
+        cropping = el;
+        Focus();
+        Invalidate();
+    }
+
+    public void EndCrop()
+    {
+        if (cropping == null) return;
+        cropping = null;
+        if (mode == Mode.Crop) mode = Mode.None;
+        Invalidate();
+    }
+
+    void DragCrop(Point p)
+    {
+        var img = Images.ForScreen(start.Src);
+        if (img == null) return;
+        var box = ScreenBox(start);
+        float scale = start.Fit == "contain" ? Math.Min(box.Width / img.Width, box.Height / img.Height) : Math.Max(box.Width / img.Width, box.Height / img.Height);
+        scale *= (float)start.CropZoom;
+        float dw = img.Width * scale, dh = img.Height * scale;
+        var d = Rotate(new PointF(p.X - downAt.X, p.Y - downAt.Y), -start.Angle);
+        // the picture's offset is (box − picture) / 2 × (1 + crop): dragging moves it with the pointer
+        float freeX = (box.Width - dw) / 2, freeY = (box.Height - dh) / 2;
+        if (Math.Abs(freeX) > 0.5f) cropping.CropX = Math.Clamp(start.CropX + d.X / freeX, -1, 1);
+        if (Math.Abs(freeY) > 0.5f) cropping.CropY = Math.Clamp(start.CropY + d.Y / freeY, -1, 1);
+    }
+
+    void PaintCropHint(Graphics g)
+    {
+        Outline(g, cropping, Color.FromArgb(230, 0xE0, 0x3E, 0x8C), true);
+        var b = ScreenBox(cropping);
+        const string text = "Drag the picture · wheel to zoom · Enter when done";
+        var size = TextRenderer.MeasureText(text, Theme.Small);
+        var r = new RectangleF(b.X + (b.Width - size.Width - 16 * Dpi) / 2, b.Bottom + 8 * Dpi, size.Width + 16 * Dpi, size.Height + 8 * Dpi);
+        using (var path = Theme.Round(r, r.Height / 2)) using (var bg = new SolidBrush(Color.FromArgb(230, 30, 30, 36))) g.FillPath(bg, path);
+        TextRenderer.DrawText(g, text, Theme.Small, Rectangle.Round(r), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+    }
+
+    // ── Typing on the card ──
+
+    TextBox inline;
+    Element inlineFor;
+    public bool IsTyping => inline != null;
+
+    public void BeginInlineEdit(Element el)
+    {
+        if (el == null || !el.IsText) return;
+        EndInlineEdit();
+        EndCrop();
+        if (!IsSelected(el) || selection.Count != 1) Selected = el;
+        var box = Rectangle.Round(ScreenBox(el));
+        float px = CardSize.Width / Card.CanvasSize(Project).Width;
+        Font font;
+        try { font = Fonts.ForEditing(el.Font, el.DrawWeight, el.Italic, (float)el.Size * px); }
+        catch { font = new Font("Segoe UI", Math.Max(6, (float)el.Size * px), GraphicsUnit.Pixel); }
+        var bg = Colors.Parse(Project.Background[Side], Color.White);
+        inline = new TextBox
+        {
+            Multiline = true, AcceptsReturn = true, BorderStyle = BorderStyle.None, WordWrap = true,
+            Bounds = new Rectangle(box.X, box.Y, Math.Max(box.Width, (int)(40 * Dpi)), Math.Max(box.Height, font.Height + 4)),
+            Font = font, Text = el.Text.Replace("\n", "\r\n"),
+            ForeColor = Colors.Parse(el.Color, Color.Black), BackColor = Project.BackgroundImage(Side) != null ? Color.White : bg,
+            TextAlign = el.Align switch { "center" => HorizontalAlignment.Center, "right" => HorizontalAlignment.Right, _ => HorizontalAlignment.Left },
+        };
+        inlineFor = el;
+        inline.TextChanged += (s, e) => { if (inlineFor != null) TextTyped?.Invoke(inlineFor, inline.Text.Replace("\r\n", "\n")); };
+        inline.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter && e.Control) { e.SuppressKeyPress = true; EndInlineEdit(); Focus(); }
+        };
+        inline.LostFocus += (s, e) => { if (IsHandleCreated) BeginInvoke(new Action(EndInlineEdit)); };
+        Controls.Add(inline);
+        inline.Focus();
+        inline.SelectAll();
+    }
+
+    public void EndInlineEdit()
+    {
+        if (inline == null) return;
+        var box = inline;
+        inline = null;
+        inlineFor = null;
+        Controls.Remove(box);
+        var font = box.Font;
+        box.Dispose();
+        font.Dispose();
+        Invalidate();
+    }
+
     // ── Keyboard ──
+
+    bool spaceDown;
 
     protected override bool IsInputKey(Keys keyData) =>
         (keyData & Keys.KeyCode) is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(keyData);
 
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        if (e.KeyCode == Keys.Space) { spaceDown = false; Cursor = Cursors.Default; }
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (selected == null) return;
+        if (e.KeyCode == Keys.Space) { spaceDown = true; Cursor = Cursors.SizeAll; e.Handled = true; return; }   // Space + drag scrolls
+        if (cropping != null && e.KeyCode is Keys.Enter or Keys.Escape) { e.Handled = true; EndCrop(); return; }
+        if (selection.Count == 0) return;
         if (e.KeyCode is Keys.Delete or Keys.Back) { e.Handled = true; DeleteRequested?.Invoke(); return; }
         if (e.KeyCode == Keys.Escape) { e.Handled = true; Selected = null; return; }
-        if (selected.Locked || e.KeyCode is not (Keys.Left or Keys.Right or Keys.Up or Keys.Down)) return;
+        if (e.KeyCode == Keys.Enter && selection.Count == 1 && selected.IsText) { e.Handled = true; BeginInlineEdit(selected); return; }
+        if (e.KeyCode is not (Keys.Left or Keys.Right or Keys.Up or Keys.Down)) return;
+        var movable = selection.Where(s => !s.Locked).ToList();
+        if (movable.Count == 0) return;
         e.Handled = true;
         var canvas = Card.CanvasSize(Project);
         double step = e.Shift ? 10 : 1, sx = step * Card.W / canvas.Width, sy = step * Card.H / canvas.Height;
-        if (e.KeyCode == Keys.Left) selected.X = Math.Max(Math.Min(0, selected.X), selected.X - sx);
-        if (e.KeyCode == Keys.Right) selected.X = Math.Min(Math.Max(Card.W - selected.W, selected.X), selected.X + sx);
-        if (e.KeyCode == Keys.Up) selected.Y = Math.Max(Math.Min(0, selected.Y), selected.Y - sy);
-        if (e.KeyCode == Keys.Down) selected.Y = Math.Min(Math.Max(Card.H - selected.H, selected.Y), selected.Y + sy);
+        foreach (var el in movable)
+        {
+            if (e.KeyCode == Keys.Left) el.X = Math.Max(Math.Min(0, el.X), el.X - sx);
+            if (e.KeyCode == Keys.Right) el.X = Math.Min(Math.Max(Card.W - el.W, el.X), el.X + sx);
+            if (e.KeyCode == Keys.Up) el.Y = Math.Max(Math.Min(0, el.Y), el.Y - sy);
+            if (e.KeyCode == Keys.Down) el.Y = Math.Min(Math.Max(Card.H - el.H, el.Y), el.Y + sy);
+        }
         Invalidate();
         Edited?.Invoke("nudge");
     }

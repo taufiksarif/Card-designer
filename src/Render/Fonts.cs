@@ -46,6 +46,8 @@ public static class Fonts
             Marshal.Copy(bytes, 0, mem, bytes.Length);
             var pfc = new PrivateFontCollection();
             pfc.AddMemoryFont(mem, bytes.Length);
+            uint installed = 0;
+            AddFontMemResourceEx(mem, (uint)bytes.Length, IntPtr.Zero, ref installed);   // also for text boxes (typing on the card)
             Keep.Add(pfc);
             var fam = pfc.Families[0];
             var style = new[] { FontStyle.Regular, FontStyle.Bold, FontStyle.Italic, FontStyle.Bold | FontStyle.Italic }.FirstOrDefault(fam.IsStyleAvailable);
@@ -105,6 +107,25 @@ public static class Fonts
             catch { f = Embedded.TryGetValue("DM Sans", out var dm) ? dm[400].Family : FontFamily.GenericSansSerif; }
             return Families[name] = f;
         }
+    }
+
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr AddFontMemResourceEx(IntPtr font, uint length, IntPtr reserved, ref uint installed);
+
+    /// <summary>A font for a text box over the card (typing on the card): the item's font at its size on screen.
+    /// Text boxes can only show regular or bold, so other weights show as the nearer of the two.</summary>
+    public static Font ForEditing(string css, int weight, bool italic, float px)
+    {
+        Load();
+        px = Math.Max(1, px);
+        string name = Card.FirstFontName(css);
+        if (name.Equals("Helvetica", StringComparison.OrdinalIgnoreCase)) name = "Arial";
+        FontFamily family;
+        if (Embedded.TryGetValue(name, out var faces)) family = faces[faces.Keys.OrderBy(w => Math.Abs(w - weight)).First()].Family;
+        else family = SystemFamily(name);
+        var style = (weight >= 600 ? FontStyle.Bold : FontStyle.Regular) | (italic ? FontStyle.Italic : 0);
+        foreach (var s in new[] { style, style & ~FontStyle.Italic, FontStyle.Regular, FontStyle.Bold })
+            if (family.IsStyleAvailable(s)) return new Font(family, px, s, GraphicsUnit.Pixel);
+        return new Font(FontFamily.GenericSansSerif, px, GraphicsUnit.Pixel);
     }
 
     /// <summary>The font's ascent and descent in pixels (the line box of CSS line-height is built from them).</summary>
