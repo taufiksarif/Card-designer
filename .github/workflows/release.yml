@@ -1,0 +1,50 @@
+# Builds CardStudio.exe on GitHub's Windows machine, runs the self-test, and attaches the exe to a GitHub Release.
+#
+# To make a release: set <Version> in src/CardStudio.csproj, commit, then push a tag with the same version:
+#   git tag v2.1.0
+#   git push origin v2.1.0
+# "Run workflow" on the Actions tab builds the exe without a release (download it from the run's artifacts).
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to create the release and upload the exe
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Publish the single exe
+        run: dotnet publish src -c Release -o dist
+
+      - name: Self-test
+        shell: pwsh
+        env:
+          CARDSTUDIO_CI: "1"
+        run: |
+          $p = Start-Process dist\CardStudio.exe -ArgumentList "--selftest", "$env:RUNNER_TEMP\selftest" -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); throw "The self-test did not finish in 5 minutes" }
+          Get-Content "$env:RUNNER_TEMP\selftest\selftest.log"
+          if ($p.ExitCode -ne 0) { throw "The self-test failed (exit code $($p.ExitCode))" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CardStudio
+          path: dist/CardStudio.exe
+
+      - name: Attach the exe to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/CardStudio.exe
+          generate_release_notes: true

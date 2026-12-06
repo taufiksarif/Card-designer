@@ -59,12 +59,12 @@ static class SelfTest
         var back = ProjectFile.Parse(json, out int skipped);
         Check(skipped == 0 && back.Elements[0].Count == 4 && back.BackgroundImage(0) == jumper.BackgroundImage(0), "project round-trips through JSON");
         Check(ProjectFile.ToJson(back) == json, "round-trip is exact");
-        var webTemplates = FindUp("templates.js");
-        if (webTemplates != null)
+        // the earlier web version's built-in template (its templates.js, kept as test data) still opens
+        var webTemplates = FindUp(Path.Combine("TestData", "web-templates.json")) ?? FindUp(Path.Combine("src", "TestData", "web-templates.json"));
+        if (webTemplates == null) Log.Add("SKIP web version's template: src/TestData/web-templates.json not found");
+        else
         {
-            var js = File.ReadAllText(webTemplates);
-            int start = js.IndexOf('['), end = js.LastIndexOf(']');
-            var arr = JsonNode.Parse(js[start..(end + 1)]) as JsonArray;
+            var arr = JsonNode.Parse(File.ReadAllText(webTemplates)) as JsonArray;
             var web = ProjectFile.FromJson((JsonObject)arr[0]["design"], out int webSkipped);
             bool same = webSkipped == 0;
             for (int s = 0; s < 2; s++)
@@ -326,7 +326,9 @@ static class SelfTest
             Check(Math.Abs(fx / bw - 0.5) < 0.02 && Math.Abs(fy / bh - 0.42) < 0.02 && Math.Abs(fh / bh - 0.45) < 0.02 && left <= 1e-6 && top <= 1e-6 && left + dw >= bw - 1e-6,
                 $"Fit the face centres the face and fills the frame (zoom {portrait.CropZoom:0.00})");
         }
-        Check(FaceFit.Available, "Windows face detection is available here");
+        // Windows Server (e.g. GitHub's build machines) may lack face detection: the app then disables Fit the face
+        if (FaceFit.Available || Environment.GetEnvironmentVariable("CARDSTUDIO_CI") == null) Check(FaceFit.Available, "Windows face detection is available here");
+        else Log.Add("SKIP Windows face detection is not available on this build machine");
 
         // ── Printing, the TeamWork way: a printer per computer, straight to it ──
         // paper: card printers list their card sizes in portrait

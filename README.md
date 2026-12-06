@@ -14,7 +14,7 @@ Copy `CardStudio.exe` anywhere you can write to (Desktop, Documents, a USB stick
 
 Your designs, settings and templates are saved in a `Card Studio Data` folder next to the exe, so they move with it. The autosaved design keeps its pictures as files in `Card Studio Data\Pictures` (each picture once), so autosave stays small and fast. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
 
-Project files (`.json`) and template files (`.cardtemplate.json`) are the same format as the earlier web/Electron version, so designs move both ways. To bring a design over from the earlier version, use **Save project** there and **Open** here.
+Project files (`.json`) and template files (`.cardtemplate.json`) are the same format as the earlier web/Electron version (version 1, removed from the repository in 2.1; it is still in the git history), so designs move both ways. To bring a design over from the earlier version, use **Save project** there and **Open** here.
 
 The app isn't code-signed, so the first time you run it, Windows SmartScreen may show "Windows protected your PC". Choose **More info → Run anyway**.
 
@@ -40,6 +40,17 @@ dotnet publish src -c Release -o dist
 ```
 
 This writes `dist\CardStudio.exe` (about 240 MB: uncompressed and compiled ahead of time for a fast start, the same settings as TeamWork; about 65 MB of it is the Windows SDK projection for face detection). Close Card Studio before publishing. Publishing leaves `dist\Card Studio Data` alone.
+
+### Releases on GitHub
+
+`.github/workflows/release.yml` builds `CardStudio.exe` on GitHub's Windows machine, runs the self-test, and attaches the exe to a GitHub Release. To make a release, set `<Version>` in `src/CardStudio.csproj`, commit, and push a tag with that version:
+
+```
+git tag v2.1.0
+git push origin v2.1.0
+```
+
+The release then appears on the repository's **Releases** page with `CardStudio.exe` to download. **Actions → Build and release → Run workflow** builds the exe without making a release (it is in the run's artifacts).
 
 ### Tests
 
@@ -161,7 +172,8 @@ Card Studio draws each side on white at the printer's own resolution while print
   - `Help/Manual.html` — the user manual, embedded into the exe.
   - `SelfTest.cs` — the test modes.
 - `fonts/`, `templates/` — font files and template pictures, embedded into the exe.
-- The earlier web/Electron version (`index.html`, `app.js`, `*.css`, `qrcode.js`, `templates.js`, `electron/`, `package.json`) is still in the repository for reference.
+- `src/TestData/` — the earlier web version's built-in template, so the self-test checks its files still open.
+- `.github/workflows/release.yml` — builds `CardStudio.exe` on GitHub for each release (see below).
 
 ## Notes
 
