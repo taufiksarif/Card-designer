@@ -58,7 +58,11 @@ public static class Storage
         recovery = null; skipped = 0;
         var path = CurrentFile;
         if (!File.Exists(path)) return null;
-        try { return ProjectFile.Parse(File.ReadAllText(path), out skipped); }
+        try
+        {
+            try { return ProjectFile.Parse(File.ReadAllText(path), out skipped, Pictures.Resolve); }
+            finally { Pictures.EndLoad(); }
+        }
         catch
         {
             recovery = Path.Combine(DataDir, $"recovered-design-{DateTime.Now:yyyyMMdd-HHmmss}.json");
@@ -67,7 +71,9 @@ public static class Storage
         }
     }
 
-    public static void SaveCurrent(Project p) => WriteAtomic(CurrentFile, ProjectFile.ToJson(p, indented: false));
+    /// <summary>Autosave: the design with its pictures as references to files in the Pictures folder, so the file is
+    /// a few kilobytes instead of megabytes. (Save project and templates still put the pictures inside the file.)</summary>
+    public static void SaveCurrent(Project p) => WriteAtomic(CurrentFile, ProjectFile.ToJson(p, indented: false, Pictures.Store));
 }
 
 /// <summary>App settings (settings.json in the data folder).</summary>
@@ -144,6 +150,81 @@ public sealed class Settings
                 printers[pc] = new JsonObject { ["printer"] = p.Printer, ["offsetX"] = p.OffsetX, ["offsetY"] = p.OffsetY, ["preferences"] = p.Preferences };
             o["printers"] = printers;
             Storage.WriteAtomic(Storage.SettingsFile, o.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+}
+
+/// <summary>
+/// The autosaved design's pictures, as files in "Card Studio Data\Pictures", named by their content (a SHA-256), so
+/// each picture is written once however often the design is saved and however many items use it. In the design they
+/// appear as "cardstudio-picture:&lt;name&gt;".
+/// </summary>
+public static class Pictures
+{
+    const string Prefix = "cardstudio-picture:";
+    public static string Dir => Path.Combine(Storage.DataDir, "Pictures");
+    // The reference of each picture string, worked out once (pictures are shared strings, so this is by reference).
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, string> Refs = new();
+
+    /// <summary>The stored reference for a data: URL, writing its file the first time.</summary>
+    public static string Store(string dataUrl)
+    {
+        if (dataUrl == null || !dataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)) return dataUrl;
+        if (Refs.TryGetValue(dataUrl, out var known) && File.Exists(Path.Combine(Dir, known[Prefix.Length..]))) return known;
+        int comma = dataUrl.IndexOf(',');
+        var bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+        string type = dataUrl[11..dataUrl.IndexOf(';')].ToLowerInvariant();
+        string ext = type switch { "jpeg" => "jpg", "svg+xml" => "svg", var t when t.All(char.IsLetterOrDigit) => t, _ => "img" };
+        string name = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes), 0, 16).ToLowerInvariant() + "." + ext;
+        var path = Path.Combine(Dir, name);
+        if (!File.Exists(path))
+        {
+            Directory.CreateDirectory(Dir);
+            var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            try { File.Move(tmp, path); } catch (IOException) { File.Delete(tmp); }   // written meanwhile by another save
+        }
+        var reference = Prefix + name;
+        Refs.AddOrUpdate(dataUrl, reference);
+        return reference;
+    }
+
+    /// <summary>The data: URL of a stored reference (null when its file is missing); anything else is returned as it is.</summary>
+    public static string Resolve(string value)
+    {
+        if (value == null || !value.StartsWith(Prefix, StringComparison.Ordinal)) return value;
+        var name = value[Prefix.Length..];
+        if (name.Length == 0 || name.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '.'))) return null;
+        lock (Loaded)
+        {
+            if (Loaded.TryGetValue(name, out var same)) return same;   // one string per picture, however many items use it
+            var path = Path.Combine(Dir, name);
+            if (!File.Exists(path)) return null;
+            string ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
+            string type = ext switch { "jpg" => "jpeg", "svg" => "svg+xml", var e => e };
+            var url = $"data:image/{type};base64," + Convert.ToBase64String(File.ReadAllBytes(path));
+            Refs.AddOrUpdate(url, value);
+            return Loaded[name] = url;
+        }
+    }
+    static readonly Dictionary<string, string> Loaded = new();
+    /// <summary>Ends a load: the strings now live in the design (and are remembered by reference for saving).</summary>
+    public static void EndLoad() { lock (Loaded) Loaded.Clear(); }
+
+    /// <summary>Deletes picture files the saved design no longer uses (at start-up, before anything else is saved).</summary>
+    public static void Clean()
+    {
+        try
+        {
+            if (!Directory.Exists(Dir) || !File.Exists(Storage.CurrentFile)) return;
+            // the saved design and any recovered designs keep their pictures
+            var text = string.Concat(Directory.EnumerateFiles(Storage.DataDir, "*.json").Where(f => !f.EndsWith("settings.json")).Select(File.ReadAllText));
+            foreach (var file in Directory.EnumerateFiles(Dir))
+            {
+                var name = Path.GetFileName(file);
+                if (name.EndsWith(".tmp") || !text.Contains(Prefix + name)) File.Delete(file);
+            }
         }
         catch { }
     }

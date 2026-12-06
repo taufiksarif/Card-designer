@@ -18,12 +18,22 @@ public static class CardRenderer
     /// current transform. <paramref name="valueOf"/> gives the text each element shows.</summary>
     public static void Draw(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose)
     {
-        var canvas = Card.CanvasSize(p);
-        float sx = width / (float)Card.W, sy = height / (float)Card.H, px = width / canvas.Width;
+        DrawBackground(g, p, side, width, height, purpose);
+        DrawElements(g, p, side, width, height, valueOf, purpose, p.Elements[side]);
+    }
+
+    static void Prepare(Graphics g)
+    {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;   // no grid fitting: the same layout at every size
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+    }
+
+    /// <summary>The card's white base and its background colour or picture.</summary>
+    public static void DrawBackground(Graphics g, Project p, int side, float width, float height, Purpose purpose)
+    {
+        Prepare(g);
         var full = new RectangleF(0, 0, width, height);
         g.FillRectangle(Brushes.White, full);
         var bgUrl = p.BackgroundImage(side);
@@ -37,7 +47,16 @@ public static class CardRenderer
             using var b = new SolidBrush(Colors.Parse(p.Background[side], Color.White));
             g.FillRectangle(b, full);
         }
-        foreach (var el in p.Elements[side])
+    }
+
+    /// <summary>Some of a side's elements, in the order given (the editor draws the layers under and over a dragged
+    /// item once, then only the dragged item on each frame).</summary>
+    public static void DrawElements(Graphics g, Project p, int side, float width, float height, Func<Element, string> valueOf, Purpose purpose, IEnumerable<Element> elements)
+    {
+        Prepare(g);
+        var canvas = Card.CanvasSize(p);
+        float sx = width / (float)Card.W, sy = height / (float)Card.H, px = width / canvas.Width;
+        foreach (var el in elements)
         {
             var state = g.Save();
             try { DrawElement(g, el, valueOf(el), sx, sy, px, purpose); }
@@ -111,7 +130,28 @@ public static class CardRenderer
         attrs.SetWrapMode(WrapMode.TileFlipXY);   // no pale fringe at the edges
         if (opacity < 1) attrs.SetColorMatrix(new ColorMatrix { Matrix33 = (float)Math.Max(0, opacity) });
         var pts = new[] { dest.Location, new PointF(dest.Right, dest.Top), new PointF(dest.Left, dest.Bottom) };
-        g.DrawImage(img, pts, new RectangleF(0, 0, img.Width, img.Height), GraphicsUnit.Pixel, attrs);
+        // How many device pixels the picture covers; when it is shrunk, draw a copy made once at that size.
+        float[] m; using (var t = g.Transform) m = t.Elements;
+        int pw = (int)Math.Round(dw * Math.Sqrt(m[0] * m[0] + m[1] * m[1])), ph = (int)Math.Round(dh * Math.Sqrt(m[2] * m[2] + m[3] * m[3]));
+        bool straight = Math.Abs(m[1]) < 1e-4 && Math.Abs(m[2]) < 1e-4;
+        Image draw = img;
+        if (pw > 0 && ph > 0 && pw <= img.Width && ph <= img.Height && (pw < img.Width || ph < img.Height) && (long)pw * ph < 40_000_000)
+            draw = Images.Resampled(img, pw, ph);
+        if (draw != img || pw == img.Width && ph == img.Height)
+        {
+            // already the right size (a sized copy, or a picture made for this size such as a template background):
+            // copied straight across, or lightly filtered when turned
+            g.InterpolationMode = straight ? InterpolationMode.NearestNeighbor : InterpolationMode.Bilinear;
+            g.PixelOffsetMode = straight ? PixelOffsetMode.Half : PixelOffsetMode.HighQuality;
+        }
+        if (straight && opacity >= 1 && (draw != img || pw == img.Width && ph == img.Height))
+        {
+            // 1:1 and straight: the plain call lets GDI+ copy the pixels (the edge-fringe setting isn't needed at 1:1
+            // and would force the slow path)
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.DrawImage(draw, new RectangleF(dest.X, dest.Y, dest.Width, dest.Height));
+        }
+        else g.DrawImage(draw, pts, new RectangleF(0, 0, draw.Width, draw.Height), GraphicsUnit.Pixel, attrs);
         g.Restore(state);
     }
 
@@ -152,7 +192,12 @@ public static class CardRenderer
         return path;
     }
 
-    static readonly StringFormat Typographic = MakeFormat();
+    // Per thread: the preview and the printer draw on background threads, and GDI+ objects must not be shared.
+    [ThreadStatic] static StringFormat typographic;
+    static StringFormat Typographic => typographic ??= MakeFormat();
+    // Text layout is measured word by word; the same words in the same font are measured once (per thread).
+    [ThreadStatic] static Dictionary<(Font, string), float> widths;
+    [ThreadStatic] static Dictionary<(Font, string, int), List<Line>> wrapped;
     static StringFormat MakeFormat()
     {
         var f = (StringFormat)StringFormat.GenericTypographic.Clone();
@@ -160,13 +205,28 @@ public static class CardRenderer
         return f;
     }
 
-    public static float Measure(Graphics g, string text, Font font) =>
-        string.IsNullOrEmpty(text) ? 0 : g.MeasureString(text, font, PointF.Empty, Typographic).Width;
+    public static float Measure(Graphics g, string text, Font font)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        widths ??= new();
+        if (widths.TryGetValue((font, text), out var w)) return w;
+        if (widths.Count > 20000) widths.Clear();
+        return widths[(font, text)] = g.MeasureString(text, font, PointF.Empty, Typographic).Width;
+    }
 
     record Line(string Text, bool Last);
 
     /// <summary>Breaks text into lines the way the editor wraps it: at spaces, keeping line breaks.</summary>
     static List<Line> Wrap(Graphics g, string value, Font font, float width)
+    {
+        wrapped ??= new();
+        var key = (font, value ?? "", (int)Math.Round(width * 100));
+        if (wrapped.TryGetValue(key, out var done)) return done;
+        if (wrapped.Count > 5000) wrapped.Clear();
+        return wrapped[key] = WrapNow(g, value, font, width);
+    }
+
+    static List<Line> WrapNow(Graphics g, string value, Font font, float width)
     {
         var lines = new List<Line>();
         foreach (var paragraph in (value ?? "").Replace("\r\n", "\n").Split('\n'))
@@ -338,25 +398,38 @@ public static class CardRenderer
     public static unsafe void FinishForPrint(Bitmap bmp, ColorMode color)
     {
         (double sat, double gamma)? boost = color switch { ColorMode.Vivid => (1.3, 1.1), ColorMode.Extra => (1.55, 1.25), _ => null };
+        // Math.Pow for every pixel was the slow part: the mid-tone factor depends only on the pixel's lightness, so
+        // it is worked out once for 4096 lightness steps.
+        double[] lut = null;
+        if (boost != null)
+        {
+            lut = new double[4097];
+            for (int i = 1; i <= 4096; i++) { double L = i / 4096.0; lut[i] = Math.Pow(L, boost.Value.gamma) / L; }
+            lut[0] = 1;
+        }
+        double k = boost?.sat ?? 1;
         var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
         try
         {
-            for (int y = 0; y < bmp.Height; y++)
+            IntPtr scan0 = data.Scan0;
+            int stride = data.Stride, width = bmp.Width;
+            // rows are independent: shared out over the processor's cores
+            Parallel.For(0, bmp.Height, y =>
             {
-                byte* row = (byte*)data.Scan0 + y * data.Stride;
-                for (int x = 0; x < bmp.Width; x++)
+                byte* row = (byte*)scan0 + y * stride;
+                for (int x = 0; x < width; x++)
                 {
                     byte* px = row + x * 3;   // B, G, R
                     int b = px[0], gr = px[1], r = px[2];
                     if (r < 48 && gr < 48 && b < 48) { px[0] = px[1] = px[2] = 0; continue; }
-                    if (boost == null || (r == 255 && gr == 255 && b == 255)) continue;
+                    if (lut == null || (r == 255 && gr == 255 && b == 255)) continue;
                     double rf = r / 255.0, gf = gr / 255.0, bf = b / 255.0, L = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-                    double f = L > 0 ? Math.Pow(L, boost.Value.gamma) / L : 1, k = boost.Value.sat;
+                    double f = lut[(int)(L * 4096 + 0.5)];
                     px[2] = Clamp((L + (rf - L) * k) * f);
                     px[1] = Clamp((L + (gf - L) * k) * f);
                     px[0] = Clamp((L + (bf - L) * k) * f);
                 }
-            }
+            });
         }
         finally { bmp.UnlockBits(data); }
     }

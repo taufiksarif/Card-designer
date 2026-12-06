@@ -14,14 +14,21 @@ public static class Fonts
 {
     sealed class Face { public FontFamily Family; public FontStyle Style; }
     static readonly Dictionary<string, SortedDictionary<int, Face>> Embedded = new(StringComparer.OrdinalIgnoreCase);
-    static readonly Dictionary<string, Font> Cache = new();
+    // Per thread: the preview and the printer draw on background threads, and a GDI+ font must not be used by two at once.
+    [ThreadStatic] static Dictionary<string, Font> cache;
+    static Dictionary<string, Font> Cache => cache ??= new();
+    static readonly object Gate = new();
     static readonly List<PrivateFontCollection> Keep = new();   // the collections must outlive their fonts
     static bool loaded;
 
     static void Load()
     {
         if (loaded) return;
-        loaded = true;
+        lock (Gate) { if (!loaded) LoadNow(); }
+    }
+
+    static void LoadNow()
+    {
         var asm = Assembly.GetExecutingAssembly();
         foreach (var res in asm.GetManifestResourceNames().Where(n => n.StartsWith("fonts.") && n.EndsWith(".ttf")))
         {
@@ -45,6 +52,7 @@ public static class Fonts
             if (!Embedded.TryGetValue(family, out var faces)) Embedded[family] = faces = new SortedDictionary<int, Face>();
             faces[weight] = new Face { Family = fam, Style = style };
         }
+        loaded = true;
     }
 
     public static bool IsEmbedded(string name) { Load(); return Embedded.ContainsKey(name); }
@@ -90,10 +98,13 @@ public static class Fonts
     static readonly Dictionary<string, FontFamily> Families = new(StringComparer.OrdinalIgnoreCase);
     static FontFamily SystemFamily(string name)
     {
-        if (Families.TryGetValue(name, out var f)) return f;
-        try { f = new FontFamily(name); }
-        catch { f = Embedded.TryGetValue("DM Sans", out var dm) ? dm[400].Family : FontFamily.GenericSansSerif; }
-        return Families[name] = f;
+        lock (Gate)
+        {
+            if (Families.TryGetValue(name, out var f)) return f;
+            try { f = new FontFamily(name); }
+            catch { f = Embedded.TryGetValue("DM Sans", out var dm) ? dm[400].Family : FontFamily.GenericSansSerif; }
+            return Families[name] = f;
+        }
     }
 
     /// <summary>The font's ascent and descent in pixels (the line box of CSS line-height is built from them).</summary>

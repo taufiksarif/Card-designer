@@ -120,7 +120,7 @@ public class CardCanvas : Control
         var state = g.Save();
         using (var clip = Theme.Round(new RectangleF(o.X, o.Y, size.Width, size.Height), 5 * Dpi)) g.SetClip(clip);
         g.TranslateTransform(o.X, o.Y);
-        CardRenderer.Draw(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor);
+        DrawCard(g, size);
         g.Restore(state);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var edge = new Pen(Theme.Dark ? Color.FromArgb(0x81, 0x98, 0x8a) : Color.FromArgb(0x9e, 0xaf, 0xa6)))
@@ -185,6 +185,100 @@ public class CardCanvas : Control
         }
     }
 
+    // ── The card between changes ──
+    // Hover outlines, selection handles and window repaints don't change the card itself, so the drawn card is kept
+    // and only redrawn after the design changes (the main window calls DesignChanged on every change).
+    Bitmap whole;
+    object wholeFor;
+    int designVersion, wholeVersion = -1;
+    int wholeSide;
+    SizeF wholeSize;
+
+    /// <summary>The design changed: the card is drawn again at the next paint.</summary>
+    public void DesignChanged() { designVersion++; Invalidate(); }
+
+    void DrawWholeCard(Graphics g, SizeF size)
+    {
+        if (whole == null || wholeVersion != designVersion || !ReferenceEquals(wholeFor, Project) || wholeSide != Side || wholeSize != size)
+        {
+            whole?.Dispose();
+            whole = new Bitmap(Math.Max(1, (int)Math.Ceiling(size.Width)), Math.Max(1, (int)Math.Ceiling(size.Height)), System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var wg = Graphics.FromImage(whole))
+                CardRenderer.Draw(wg, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor);
+            wholeVersion = designVersion; wholeFor = Project; wholeSide = Side; wholeSize = size;
+            CardDraws++;
+        }
+        var st = g.Save();
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(whole, new Rectangle(0, 0, whole.Width, whole.Height));
+        g.Restore(st);
+    }
+
+    /// <summary>How many times the whole card was drawn (tests).</summary>
+    public int CardDraws;
+
+    // ── Drawing while dragging ──
+    // Redrawing every picture, text and code on each mouse move made drags stutter on busy cards. While an item is
+    // dragged, everything under it and everything over it are drawn once into two pictures; each frame then only
+    // draws those two and the moving item between them (so the stacking order stays right).
+    Bitmap below, above;
+    Element layersFor;
+    SizeF layersSize;
+
+    void DrawCard(Graphics g, SizeF size)
+    {
+        var list = Project.Elements[Side];
+        if (mode == Mode.None || selected == null || !list.Contains(selected))
+        {
+            DropLayers();
+            DrawWholeCard(g, size);
+            return;
+        }
+        if (below == null || layersFor != selected || layersSize != size) BuildLayers(size, list);
+        var dest = new Rectangle(0, 0, below.Width, below.Height);
+        var st = g.Save();
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(below, dest);
+        g.Restore(st);
+        CardRenderer.DrawElements(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor, new[] { selected });
+        st = g.Save();
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(above, dest);
+        g.Restore(st);
+    }
+
+    void BuildLayers(SizeF size, List<Element> list)
+    {
+        DropLayers();
+        int w = Math.Max(1, (int)Math.Ceiling(size.Width)), h = Math.Max(1, (int)Math.Ceiling(size.Height)), index = list.IndexOf(selected);
+        below = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        above = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(below))
+        {
+            CardRenderer.DrawBackground(g, Project, Side, size.Width, size.Height, CardRenderer.Purpose.Editor);
+            CardRenderer.DrawElements(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor, list.Take(index));
+        }
+        using (var g = Graphics.FromImage(above))
+        {
+            g.Clear(Color.Transparent);
+            CardRenderer.DrawElements(g, Project, Side, size.Width, size.Height, el => el.Text, CardRenderer.Purpose.Editor, list.Skip(index + 1));
+        }
+        layersFor = selected;
+        layersSize = size;
+    }
+
+    void DropLayers()
+    {
+        below?.Dispose(); above?.Dispose();
+        below = above = null;
+        layersFor = null;
+    }
+
+    protected override void Dispose(bool disposing) { if (disposing) { DropLayers(); whole?.Dispose(); } base.Dispose(disposing); }
+
     // ── Mouse ──
 
     enum Mode { None, Move, Resize, Rotate }
@@ -217,6 +311,7 @@ public class CardCanvas : Control
         if (mode == Mode.None) return;
         downAt = e.Location;
         start = selected.Clone();
+        DropLayers();
         changed = false;
         Capture = true;
     }
@@ -258,6 +353,7 @@ public class CardCanvas : Control
         var finished = mode;
         mode = Mode.None;
         Capture = false;
+        DropLayers();
         guideX = guideY = null;
         Invalidate();
         if (changed) Edited?.Invoke(finished == Mode.Move ? "move" : finished == Mode.Resize ? "resize" : "rotate");

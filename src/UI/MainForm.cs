@@ -106,6 +106,7 @@ public class MainForm : GlassForm
     public void LoadStartDesign()
     {
         var p = Storage.LoadCurrent(out var recovery, out int skipped);
+        Pictures.Clean();   // picture files the saved design no longer uses
         project = p ?? new Project();
         history.Reset(project);
         side = 0;
@@ -424,7 +425,7 @@ public class MainForm : GlassForm
     {
         change();
         history.Commit(project, key);
-        canvas.Invalidate();
+        canvas.DesignChanged();
         if (rebuild) RefreshAll();
         else
         {
@@ -534,7 +535,7 @@ public class MainForm : GlassForm
         SyncCardSetup();
         SyncLayers();
         RebuildProperties();
-        canvas.Invalidate();
+        canvas.DesignChanged();
     }
 
     void SyncName()

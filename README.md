@@ -8,7 +8,7 @@ Version 2 is a native Windows app (C# .NET 8, WinForms) packed into one self-con
 
 Copy `CardStudio.exe` anywhere you can write to (Desktop, Documents, a USB stick) and double-click it.
 
-Your designs, settings and templates are saved in a `Card Studio Data` folder next to the exe, so they move with it. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
+Your designs, settings and templates are saved in a `Card Studio Data` folder next to the exe, so they move with it. The autosaved design keeps its pictures as files in `Card Studio DataPictures` (each picture once), so autosave stays small and fast. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
 
 Project files (`.json`) and template files (`.cardtemplate.json`) are the same format as the earlier web/Electron version, so designs move both ways. To bring a design over from the earlier version, use **Save project** there and **Open** here.
 
@@ -45,6 +45,7 @@ The exe has non-interactive test modes. Run them with a scratch folder, never yo
 - `CardStudio.exe --interact <scratch dir>`: drives the real window with mouse and key messages: select, drag, resize, rotate, undo/redo, typing, Delete, arrow keys, autosave. Writes `interact.log`.
 - `CardStudio.exe --shots <out dir>`: renders the main window (light, dark, Sunrise, Sunset, empty), the print dialog and the template window to PNG at 1366 × 728. With `CARDSTUDIO_SCALE=1.5` set, `--shots` and `--interact` run as on a 150 % display.
 - `CardStudio.exe --render <project.json> <out dir>`: draws both sides of a project at 300 DPI.
+- `CardStudio.exe --bench <scratch dir>`: times dragging, drawing a side, printing to PDF, the print preview and autosave on a busy design with two large photos.
 - `CardStudio.exe --make-icon <out.ico>`: redraws `src/Assets/CardStudio.ico` (sizes 16 to 256 px, each drawn on its own). The icon is drawn as vectors in `src/UI/AppIcon.cs`: the ID card artwork on its own, a rounded rectangle with nothing behind it.
 - `CardStudio.exe --icon-png <out.png> <size>`: the icon as a PNG at any size (`src/Assets/CardStudio-1024.png` is the 1024 px master).
 

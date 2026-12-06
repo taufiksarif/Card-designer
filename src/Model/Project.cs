@@ -34,7 +34,7 @@ public sealed class Project
 {
     public string Name = "Untitled card";
     public double Width = 85.6, Height = 54;
-    /// <summary>Per side (0 front, 1 back): a colour such as #ffffff, or url("data:image/…") for an image.</summary>
+    /// <summary>Per side (0 front, 1 back): a colour such as #ffffff, or a picture's data: URL (files write it as url("…")).</summary>
     public string[] Background = { "#ffffff", "#ffffff" };
     public string[] BackgroundFit = { "cover", "cover" };
     public List<Element>[] Elements = { new(), new() };
@@ -49,8 +49,13 @@ public sealed class Project
     }
 
     /// <summary>The data: URL of a side's background image, or null when the side has a plain colour.</summary>
-    public string BackgroundImage(int side) => Card.ImageFromCss(Background[side]);
-    public void SetBackgroundImage(int side, string dataUrl) => Background[side] = $"url(\"{dataUrl}\")";
+    // In memory a background picture is its data: URL itself (files write it as url("…")). Reading it must give the
+    // same string object every time: picture caches are keyed by the string, and cutting it out of url("…") on each
+    // read made a new copy, so the background was decoded again on every draw.
+    public string BackgroundImage(int side) => Background[side] != null && Background[side].StartsWith("data:", StringComparison.Ordinal) ? Background[side] : null;
+    public void SetBackgroundImage(int side, string dataUrl) => Background[side] = dataUrl;
+    /// <summary>The background as the file format writes it: a colour, or url("data:…").</summary>
+    public string BackgroundCss(int side) => BackgroundImage(side) is { } img ? $"url(\"{img}\")" : Background[side];
 }
 
 public static class Card
@@ -146,15 +151,16 @@ public static class ProjectFile
 
     /// <summary>Reads a project. Items that can't be used are left out and counted in <paramref name="skipped"/>;
     /// a file that isn't a project at all throws.</summary>
-    public static Project Parse(string json, out int skipped)
+    /// <param name="picture">Turns a stored picture reference back into a data: URL (autosave keeps pictures as files).</param>
+    public static Project Parse(string json, out int skipped, Func<string, string> picture = null)
     {
         var root = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true }) as JsonObject;
         if (root == null) throw new InvalidDataException("This is not a Card Studio project.");
         if (root["format"]?.GetValueKind() == JsonValueKind.String && root["design"] is JsonObject design) root = design;   // a template file
-        return FromJson(root, out skipped);
+        return FromJson(root, out skipped, picture);
     }
 
-    public static Project FromJson(JsonObject o, out int skipped)
+    public static Project FromJson(JsonObject o, out int skipped, Func<string, string> picture = null)
     {
         skipped = 0;
         if (o["elements"] is not JsonObject elements) throw new InvalidDataException("This is not a Card Studio project.");
@@ -168,13 +174,16 @@ public static class ProjectFile
         {
             var name = Card.SideNames[side];
             var bg = Str(o["background"]?[name]);
+            // a stored picture comes back as the very string the items using it get, so it is kept once in memory
+            string bgImage = Card.ImageFromCss(bg);
+            if (picture != null && bgImage != null) bgImage = picture(bgImage);
             if (Colors.IsColor(bg)) p.Background[side] = bg;
-            else if (Card.ImageFromCss(bg) is { } img && IsImageUrl(img)) p.SetBackgroundImage(side, img);
+            else if (bgImage != null && IsImageUrl(bgImage)) p.SetBackgroundImage(side, bgImage);
             p.BackgroundFit[side] = Str(o["backgroundFit"]?[name]) == "contain" ? "contain" : "cover";
             if (elements[name] is not JsonArray list) continue;
             foreach (var node in list)
             {
-                var el = ReadElement(node as JsonObject);
+                var el = ReadElement(node as JsonObject, picture);
                 if (el == null) skipped++;
                 else p.Elements[side].Add(el);
             }
@@ -182,7 +191,7 @@ public static class ProjectFile
         return p;
     }
 
-    static Element ReadElement(JsonObject o)
+    static Element ReadElement(JsonObject o, Func<string, string> picture)
     {
         if (o == null) return null;
         var type = Str(o["type"]);
@@ -190,6 +199,7 @@ public static class ProjectFile
         double x = Num(o["x"], double.NaN), y = Num(o["y"], double.NaN), w = Num(o["w"], double.NaN), h = Num(o["h"], double.NaN);
         if (!new[] { x, y, w, h }.All(v => double.IsFinite(v) && Math.Abs(v) <= 10000)) return null;
         var src = Str(o["src"]);
+        if (picture != null && src != null) src = picture(src);
         if (type == "image" && !IsImageUrl(src)) return null;
         var font = Str(o["font"]);
         var el = new Element
@@ -237,22 +247,24 @@ public static class ProjectFile
     }
     static string Truncate(string s, int max) => s.Length > max ? s[..max] : s;
 
-    public static string ToJson(Project p, bool indented = true)
+    /// <param name="picture">Turns a data: URL into what is stored instead (autosave: a reference to a picture file).</param>
+    public static string ToJson(Project p, bool indented = true, Func<string, string> picture = null)
     {
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = indented, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(w, p);
+            Write(w, p, picture);
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    public static void Write(Utf8JsonWriter w, Project p)
+    public static void Write(Utf8JsonWriter w, Project p, Func<string, string> picture = null)
     {
         w.WriteStartObject();
         w.WriteString("name", p.Name);
         w.WriteNumber("width", Math.Round(p.Width, 3));
         w.WriteNumber("height", Math.Round(p.Height, 3));
         w.WriteStartObject("background");
-        w.WriteString("front", p.Background[0]); w.WriteString("back", p.Background[1]);
+        string Bg(int side) => picture != null && p.BackgroundImage(side) is { } img ? $"url(\"{picture(img)}\")" : p.BackgroundCss(side);
+        w.WriteString("front", Bg(0)); w.WriteString("back", Bg(1));
         w.WriteEndObject();
         w.WriteStartObject("backgroundPreview"); w.WriteNull("front"); w.WriteNull("back"); w.WriteEndObject();
         w.WriteStartObject("backgroundFit");
@@ -262,14 +274,14 @@ public static class ProjectFile
         for (int side = 0; side < 2; side++)
         {
             w.WriteStartArray(Card.SideNames[side]);
-            foreach (var e in p.Elements[side]) WriteElement(w, e);
+            foreach (var e in p.Elements[side]) WriteElement(w, e, picture);
             w.WriteEndArray();
         }
         w.WriteEndObject();
         w.WriteEndObject();
     }
 
-    static void WriteElement(Utf8JsonWriter w, Element e)
+    static void WriteElement(Utf8JsonWriter w, Element e, Func<string, string> picture)
     {
         w.WriteStartObject();
         w.WriteString("id", e.Id); w.WriteString("type", e.Type); w.WriteString("name", e.Name); w.WriteString("text", e.Text);
@@ -283,7 +295,7 @@ public static class ProjectFile
         w.WriteNumber("radius", e.Radius); w.WriteNumber("opacity", e.Opacity);
         w.WriteString("font", e.Font); w.WriteString("color", e.Color); w.WriteString("fill", e.Fill);
         w.WriteString("align", e.Align); w.WriteString("fit", e.Fit);
-        if (e.Src != null) w.WriteString("src", e.Src);
+        if (e.Src != null) w.WriteString("src", picture != null ? picture(e.Src) : e.Src);
         if (e.ShapeKind != null) w.WriteString("shapeKind", e.ShapeKind);
         if (e.Locked) w.WriteBoolean("locked", true);
         w.WriteEndObject();

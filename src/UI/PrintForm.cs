@@ -234,49 +234,92 @@ public class PrintForm : GlassForm
         previewTimer.Start();
     }
 
-    /// <summary>The first card (and the last of a run), drawn exactly as they will print.</summary>
+    /// <summary>The first card (and the last of a run), drawn exactly as they will print. The pictures are drawn on a
+    /// background thread, so typing in the dialog never waits for them; the old ones stay until the new ones are ready,
+    /// and a newer change drops an older drawing.</summary>
+    int previewVersion;
+    Task previewTask = Task.CompletedTask;
+    CancellationTokenSource previewCancel;
+
+    record PreviewJob(int Index, string Number, int Side);
+    record PreviewResult(PreviewJob Job, Bitmap Picture, string Error);
+
     void DrawPreviews()
     {
         var o = Current();
         var (blocking, _, numbered) = Check(project, o);
+        int version = ++previewVersion;
+        previewCancel?.Cancel();
+        if (blocking.Count > 0) { ShowPreviews(version, o, Array.Empty<PreviewResult>()); return; }
+        var cancel = previewCancel = new CancellationTokenSource();
+        var snapshot = project.Clone();   // pictures are shared strings: cheap
+        var positions = o.Quantity > 1 ? new[] { 0, o.Quantity - 1 } : new[] { 0 };
+        var jobs = positions.SelectMany(i => o.Sides.Select(side => new PreviewJob(i, numbered ? Numbering.At(o.Start, i) : "", side))).ToList();
+        var before = previewTask;
+        previewTask = Task.Run(() =>
+        {
+            try { before.Wait(); } catch { }   // one drawing at a time
+            var results = new List<PreviewResult>();
+            foreach (var job in jobs)
+            {
+                if (cancel.IsCancellationRequested) break;
+                try { results.Add(new PreviewResult(job, CardRenderer.RenderSide(snapshot, job.Side, 150, job.Number, o.Color), null)); }
+                catch (Exception ex) { results.Add(new PreviewResult(job, null, ex.Message)); }
+            }
+            void Drop() { foreach (var r in results) r.Picture?.Dispose(); }
+            if (cancel.IsCancellationRequested || IsDisposed) { Drop(); return; }
+            try { BeginInvoke(() => { if (version == previewVersion && !IsDisposed) ShowPreviews(version, o, results); else Drop(); }); }
+            catch { Drop(); }
+        });
+    }
+
+    /// <summary>Waits for a preview still being drawn (before printing, which uses the same pictures).</summary>
+    void StopPreview()
+    {
+        previewCancel?.Cancel();
+        try { previewTask.Wait(); } catch { }
+    }
+
+    void ShowPreviews(int version, Options o, IReadOnlyList<PreviewResult> results)
+    {
         preview.SuspendLayout();
         foreach (Control c in preview.Controls.Cast<Control>().ToList()) c.Dispose();
         preview.Controls.Clear();
         foreach (var img in previewImages) img.Dispose();
         previewImages.Clear();
-        if (blocking.Count == 0)
+        int cellW = Dpi.S(o.Sides.Length == 1 && o.Quantity == 1 ? 520 : 380);   // drawn after the window was scaled: screen pixels
+        foreach (var card in results.GroupBy(r => r.Job.Index))
         {
-            var positions = o.Quantity > 1 ? new[] { 0, o.Quantity - 1 } : new[] { 0 };
-            int cellW = Dpi.S(o.Sides.Length == 1 && positions.Length == 1 ? 520 : 380);   // drawn after the window was scaled: screen pixels
-            foreach (int index in positions)
+            string no = card.First().Job.Number;
+            var panel = new Panel { Width = preview.ClientSize.Width - Dpi.S(24), Height = 10, Margin = new Padding(0, 0, 0, Dpi.S(10)), BackColor = Color.Transparent };
+            panel.Controls.Add(new Caption($"Card {card.Key + 1} of {o.Quantity}{(no != "" ? $" · {no}" : "")}", Theme.SmallBold).At(0, 0));
+            int x = 0, h = 0;
+            foreach (var r in card)
             {
-                string no = numbered ? Numbering.At(o.Start, index) : "";
-                var card = new Panel { Width = preview.ClientSize.Width - Dpi.S(24), Height = 10, Margin = new Padding(0, 0, 0, Dpi.S(10)), BackColor = Color.Transparent };
-                card.Controls.Add(new Caption($"Card {index + 1} of {o.Quantity}{(no != "" ? $" · {no}" : "")}", Theme.SmallBold).At(0, 0));
-                int x = 0, h = 0;
-                foreach (int side in o.Sides)
+                if (r.Picture == null)
                 {
-                    try
-                    {
-                        var bmp = CardRenderer.RenderSide(project, side, 150, no, o.Color);
-                        previewImages.Add(bmp);
-                        int w = cellW, ph = (int)Math.Round(w * project.Height / project.Width);
-                        int maxH = Math.Min(Dpi.S(300), preview.ClientSize.Height - Dpi.S(60));
-                        if (ph > maxH) { ph = maxH; w = (int)Math.Round(ph * project.Width / project.Height); }
-                        var pic = new PictureBox { Image = bmp, SizeMode = PictureBoxSizeMode.Zoom, Location = new Point(x, Dpi.S(20)), Size = new Size(w, ph), BorderStyle = BorderStyle.FixedSingle };
-                        card.Controls.Add(pic);
-                        card.Controls.Add(new Caption(side == 0 ? "front" : "back", Theme.Small, Caption.Kind.Muted).At(x, Dpi.S(22) + ph));
-                        x += w + Dpi.S(16); h = Math.Max(h, ph);
-                    }
-                    catch (Exception ex) { card.Controls.Add(new Caption("Could not draw the preview: " + ex.Message, Theme.Small, Caption.Kind.Danger).At(x, Dpi.S(22))); h = Math.Max(h, Dpi.S(20)); }
+                    panel.Controls.Add(new Caption("Could not draw the preview: " + r.Error, Theme.Small, Caption.Kind.Danger).At(x, Dpi.S(22)));
+                    h = Math.Max(h, Dpi.S(20));
+                    continue;
                 }
-                card.Height = Dpi.S(20) + h + Dpi.S(22);
-                preview.Controls.Add(card);
+                previewImages.Add(r.Picture);
+                int w = cellW, ph = (int)Math.Round(w * project.Height / project.Width);
+                int maxH = Math.Min(Dpi.S(300), preview.ClientSize.Height - Dpi.S(60));
+                if (ph > maxH) { ph = maxH; w = (int)Math.Round(ph * project.Width / project.Height); }
+                panel.Controls.Add(new PictureBox { Image = r.Picture, SizeMode = PictureBoxSizeMode.Zoom, Location = new Point(x, Dpi.S(20)), Size = new Size(w, ph), BorderStyle = BorderStyle.FixedSingle });
+                panel.Controls.Add(new Caption(r.Job.Side == 0 ? "front" : "back", Theme.Small, Caption.Kind.Muted).At(x, Dpi.S(22) + ph));
+                x += w + Dpi.S(16); h = Math.Max(h, ph);
             }
+            panel.Height = Dpi.S(20) + h + Dpi.S(22);
+            preview.Controls.Add(panel);
         }
         preview.ResumeLayout();
         Theme.Apply(preview);
+        PreviewsShown++;
     }
+
+    /// <summary>How many times the preview was shown (tests).</summary>
+    public int PreviewsShown;
 
     bool printing;
 
@@ -326,13 +369,12 @@ public class PrintForm : GlassForm
         }
     }
 
-    void PrintCards()
+    /// <summary>Prints a run of cards: one page per side, in order, numbered from <c>o.Start</c>.</summary>
+    public static CardPrinter.Result PrintRun(IWin32Window owner, Project project, Options o, CardPrinter.Target target, out string[] numbers)
     {
-        if (printing) return;
-        var o = Current();
-        var (blocking, _, numbered) = Check(project, o);
-        if (blocking.Count > 0) { Msg.Error(this, blocking[0]); return; }
-        var numbers = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : "").ToArray();
+        bool numbered = Numbering.UsesCardNumber(project, o.Sides);
+        var nums = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : "").ToArray();
+        numbers = nums;
         // Sides without a card number are the same on every card: draw them once (at the printer's resolution).
         var same = o.Sides.ToDictionary(s => s, s => !Numbering.UsesCardNumber(project, new[] { s }));
         var reused = new Dictionary<(int side, int dpi), Bitmap>();
@@ -345,13 +387,23 @@ public class PrintForm : GlassForm
                 if (!reused.TryGetValue((side, dpi), out var master)) reused[(side, dpi)] = master = CardRenderer.RenderSide(project, side, dpi, "", o.Color);
                 return new Bitmap(master);   // the printer disposes each page
             }
-            return CardRenderer.RenderSide(project, side, dpi, numbers[card], o.Color);
+            return CardRenderer.RenderSide(project, side, dpi, nums[card], o.Color);
         }
-        string range = numbered ? (o.Quantity == 1 ? numbers[0] : $"{numbers[0]} → {numbers[^1]}") : "";
-        bool printed;
-        try { printed = Run(() => CardPrinter.Print(this, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, TargetFor(settings, project))); }
+        string range = numbered ? (o.Quantity == 1 ? nums[0] : $"{nums[0]} → {nums[^1]}") : "";
+        try { return CardPrinter.Print(owner, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, target); }
         finally { foreach (var b in reused.Values) b.Dispose(); }
-        if (!printed) return;
+    }
+
+    void PrintCards()
+    {
+        if (printing) return;
+        var o = Current();
+        var (blocking, _, numbered) = Check(project, o);
+        if (blocking.Count > 0) { Msg.Error(this, blocking[0]); return; }
+        string[] numbers = null;
+        StopPreview();   // the preview and the printer use the same pictures: never both at once
+        if (!Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers))) return;
+        string range = numbered ? (o.Quantity == 1 ? numbers[0] : $"{numbers[0]} → {numbers[^1]}") : "";
         if (numbered)
         {
             string nextRaw = Numbering.RawAt(o.Start, o.Quantity);
@@ -374,7 +426,7 @@ public class PrintForm : GlassForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { previewTimer.Dispose(); tips.Dispose(); foreach (var img in previewImages) img.Dispose(); }
+        if (disposing) { StopPreview(); previewTimer.Dispose(); tips.Dispose(); foreach (var img in previewImages) img.Dispose(); }
         base.Dispose(disposing);
     }
 }

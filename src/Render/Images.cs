@@ -15,6 +15,7 @@ public static class Images
     static readonly Dictionary<string, Bitmap> Screen = new(ReferenceEqualityComparer.Instance);
     static readonly Dictionary<string, Bitmap> Print = new(ReferenceEqualityComparer.Instance);
     static readonly HashSet<string> Broken = new(ReferenceEqualityComparer.Instance);
+    static readonly object Gate = new();   // the preview and the printer draw on background threads
 
     public static Bitmap ForScreen(string dataUrl) => Get(dataUrl, Screen, ScreenMax);
     public static Bitmap ForPrint(string dataUrl) => Get(dataUrl, Print, PrintMax);
@@ -22,15 +23,56 @@ public static class Images
 
     static Bitmap Get(string dataUrl, Dictionary<string, Bitmap> cache, int max)
     {
-        if (string.IsNullOrEmpty(dataUrl) || Broken.Contains(dataUrl)) return null;
-        if (cache.TryGetValue(dataUrl, out var b)) return b;
-        try
+        if (string.IsNullOrEmpty(dataUrl)) return null;
+        lock (Gate)
         {
-            using var src = Decode(dataUrl);
-            b = Scaled(src, max);
+            if (Broken.Contains(dataUrl)) return null;
+            if (cache.TryGetValue(dataUrl, out var b)) return b;
+            try
+            {
+                using var src = Decode(dataUrl);
+                b = Scaled(src, max);
+            }
+            catch { Broken.Add(dataUrl); return null; }
+            return cache[dataUrl] = b;
         }
-        catch { Broken.Add(dataUrl); return null; }
-        return cache[dataUrl] = b;
+    }
+
+    // ── A picture at the exact size it is drawn ──
+    // Shrinking a large photo with high-quality filtering is the slowest part of drawing a card. Each picture is
+    // resampled once per size it is drawn at (the card on screen at a zoom level, a side at a printer's resolution)
+    // and the copy is drawn 1:1 after that: dragging redraws and every card of a print run reuse it.
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Image, Dictionary<(int, int), Bitmap>> Sized = new();
+    const int SizesPerPicture = 6;
+
+    public static Bitmap Resampled(Image src, int w, int h)
+    {
+        Dictionary<(int, int), Bitmap> sizes;
+        lock (Gate) sizes = Sized.GetOrCreateValue(src);
+        lock (sizes)
+        {
+            if (sizes.TryGetValue((w, h), out var b)) return b;
+            if (sizes.Count >= SizesPerPicture) { foreach (var old in sizes.Values) old.Dispose(); sizes.Clear(); }
+            b = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            b.SetResolution(96, 96);
+            using (var g = Graphics.FromImage(b))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingMode = CompositingMode.SourceCopy;
+                using var attrs = new ImageAttributes();
+                attrs.SetWrapMode(WrapMode.TileFlipXY);   // no pale fringe at the edges
+                lock (src) g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, attrs);
+            }
+            return sizes[(w, h)] = b;
+        }
+    }
+
+    static void DropSizes(Image src)
+    {
+        if (!Sized.TryGetValue(src, out var sizes)) return;
+        lock (sizes) { foreach (var b in sizes.Values) b.Dispose(); sizes.Clear(); }
+        Sized.Remove(src);
     }
 
     public static Image Decode(string dataUrl)
@@ -61,9 +103,12 @@ public static class Images
     public static void Prune(IEnumerable<string> inUse)
     {
         var keep = new HashSet<string>(inUse.Where(s => s != null), ReferenceEqualityComparer.Instance);
-        foreach (var cache in new[] { Screen, Print })
-            foreach (var k in cache.Keys.Where(k => !keep.Contains(k)).ToList()) { cache[k].Dispose(); cache.Remove(k); }
-        Broken.RemoveWhere(k => !keep.Contains(k));
+        lock (Gate)
+        {
+            foreach (var cache in new[] { Screen, Print })
+                foreach (var k in cache.Keys.Where(k => !keep.Contains(k)).ToList()) { DropSizes(cache[k]); cache[k].Dispose(); cache.Remove(k); }
+            Broken.RemoveWhere(k => !keep.Contains(k));
+        }
     }
 
     /// <summary>

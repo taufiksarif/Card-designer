@@ -75,15 +75,42 @@ public static class CardPrinter
         document.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
         if (saturation) SetIcmIntent(document, DMICM_SATURATE);
 
+        // While the printer driver takes one page, the next is drawn on a background thread, so drawing and
+        // spooling overlap. Pages are still drawn one at a time and in order (page() is never called twice at once).
         int next = 0;
+        Task<Bitmap> ahead = null;
+        int aheadIndex = -1, aheadDpi = 0;
+        Bitmap Take(int i, int dpi)
+        {
+            Bitmap picture;
+            if (ahead != null && aheadIndex == i && aheadDpi == dpi)
+            {
+                try { picture = ahead.GetAwaiter().GetResult(); }
+                finally { ahead = null; }
+            }
+            else
+            {
+                Discard();
+                picture = page(i, dpi);
+            }
+            if (i + 1 < count) { aheadIndex = i + 1; aheadDpi = dpi; ahead = Task.Run(() => page(i + 1, dpi)); }
+            return picture;
+        }
+        void Discard()
+        {
+            if (ahead == null) return;
+            try { ahead.GetAwaiter().GetResult()?.Dispose(); } catch { }
+            ahead = null;
+        }
         document.PrintPage += (s, e) =>
         {
-            int dpi = (int)Math.Round(Math.Max(e.Graphics.DpiX, e.Graphics.DpiY));
-            using (var picture = page(next, Math.Clamp(dpi, 150, 1200))) DrawPage(e, picture, target.OffsetX, target.OffsetY);
+            int dpi = Math.Clamp((int)Math.Round(Math.Max(e.Graphics.DpiX, e.Graphics.DpiY)), 150, 1200);
+            using (var picture = Take(next, dpi)) DrawPage(e, picture, target.OffsetX, target.OffsetY);
             next++;
             e.HasMorePages = next < count;   // one page per card side: every driver honours that, not all honour Copies
         };
-        document.Print();
+        try { document.Print(); }
+        finally { Discard(); }   // a cancelled or failed job leaves no drawing running
         return Result.Printed;
     }
 

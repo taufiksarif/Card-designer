@@ -5,7 +5,8 @@ Card Studio is the user's portable Windows card designer and printer (ID cards, 
 ## Build / test
 - Use `C:\Program Files\dotnet\dotnet.exe` (SDK 9/10 there build the net8.0 target).
 - Build: `dotnet build src -c Debug`. Publish: `dotnet publish src -c Release -o dist` (close CardStudio.exe first; `dist/` is git-ignored and holds the user's `Card Studio Data`).
-- Tests (scratch folders only): `CardStudio.exe --selftest <dir>`, `--interact <dir>` (drives the real window), `--shots <dir>` (PNG of every window at 1366 × 728). Check the shots after any UI change. Set `CARDSTUDIO_SCALE=1.5` to run `--interact` and `--shots` as on a 150 % display.
+- Tests (scratch folders only): `CardStudio.exe --selftest <dir>`, `--interact <dir>` (drives the real window), `--shots <dir>` (PNG of every window at 1366 × 728). Check the shots after any UI change. Set `CARDSTUDIO_SCALE=1.5` to run `--interact` and `--shots` as on a 150 % display. `--bench <dir>` times dragging, drawing a side, printing to PDF, the print preview and autosave on a busy design (use the Release build); `--probe <dir>` counts Properties rebuilds per click.
+- Speed: pictures are cached once per drawn size (`Images.Resampled`), text layout per thread, the drawn card between changes (`CardCanvas.DesignChanged`), the layers under/over a dragged item, and the next print page is drawn while one spools. The preview and the printer draw on background threads, so renderer caches are per thread or locked. Picture caches are keyed by the string object: never re-create a picture string (e.g. by cutting it out of url("…")).
 - Display scaling: windows are laid out in 100 % pixels and scaled once (`Dpi.Scale`, `Dpi.ScaleForm`); anything made or measured after that (Properties fields, hand-drawn offsets, resize handlers) must use `Dpi.S`. Number fields and drop-downs are `NumBox` / `ChoiceBox`, which ignore the wheel unless focused.
 
 ## Conventions

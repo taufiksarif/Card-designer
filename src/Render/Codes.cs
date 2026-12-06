@@ -37,7 +37,8 @@ public static class Qr
     public static bool[,] Modules(string text)
     {
         text ??= "";
-        if (Cache.TryGetValue(text, out var m)) return m;
+        bool[,] m;
+        lock (Cache) if (Cache.TryGetValue(text, out m)) return m;
         try
         {
             using var gen = new QRCodeGenerator();
@@ -49,7 +50,7 @@ public static class Qr
                 for (int c = 0; c < n; c++) m[r, c] = rows[r + quiet][c + quiet];
         }
         catch { m = null; }
-        if (Cache.Count > 500) Cache.Clear();
-        return Cache[text] = m;
+        lock (Cache) { if (Cache.Count > 500) Cache.Clear(); Cache[text] = m; }
+        return m;
     }
 }

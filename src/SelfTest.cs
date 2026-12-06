@@ -30,6 +30,7 @@ static class SelfTest
                 case "--shots" when args.Length >= 2: return Shots(args[1]);
                 case "--interact" when args.Length >= 2: return Interact(args[1]);
                 case "--probe" when args.Length >= 2: return Probe(args[1]);
+                case "--bench" when args.Length >= 2: return Bench(args[1]);
                 case "--render" when args.Length >= 3: return RenderFile(args[1], args[2]);
                 case "--make-icon" when args.Length >= 2: AppIcon.WriteIco(args[1]); return 0;
                 case "--icon-png" when args.Length >= 3: using (var pic = AppIcon.Picture(int.Parse(args[2]))) pic.Save(args[1], ImageFormat.Png); return 0;
@@ -133,6 +134,25 @@ static class SelfTest
         Storage.SaveCurrent(jumper);
         var loaded = Storage.LoadCurrent(out var recovery, out _);
         Check(loaded != null && recovery == null && loaded.Elements[1].Count == 3, "autosaved design opens again");
+        // autosave keeps pictures as files: a small design file, each picture once
+        var twice = jumper.Clone();
+        twice.Elements[0].Add(new Element { Type = "image", Src = jumper.BackgroundImage(0), W = 50, H = 30 });
+        Storage.SaveCurrent(twice);
+        var saved = File.ReadAllText(Storage.CurrentFile);
+        var pictureFiles = Directory.GetFiles(Pictures.Dir);
+        Check(saved.Length < 8000 && !saved.Contains("base64") && pictureFiles.Length == 2, $"autosave keeps pictures as files ({saved.Length} bytes, {pictureFiles.Length} pictures for 3 uses)");
+        var reopened = Storage.LoadCurrent(out _, out int reopenSkipped);
+        Check(reopenSkipped == 0 && reopened.BackgroundImage(0) == jumper.BackgroundImage(0) && reopened.Elements[0][^1].Src == jumper.BackgroundImage(0)
+              && ReferenceEquals(reopened.Elements[0][^1].Src, reopened.BackgroundImage(0)), "autosaved pictures come back exactly, shared as one");
+        Check(ProjectFile.ToJson(reopened).Contains("base64"), "Save project still puts the pictures inside the file");
+        File.WriteAllBytes(Path.Combine(Pictures.Dir, "0123456789abcdef0123456789abcdef.png"), new byte[] { 1 });
+        Pictures.Clean();
+        Check(Directory.GetFiles(Pictures.Dir).Length == 2, "unused picture files are cleaned up at start");
+        File.Delete(Directory.GetFiles(Pictures.Dir).First(f => saved.Contains(Path.GetFileName(f)) && reopened.BackgroundImage(1) != null && Pictures.Store(reopened.BackgroundImage(1)).EndsWith(Path.GetFileName(f))));
+        var missing = Storage.LoadCurrent(out _, out _);
+        Check(missing != null && missing.BackgroundImage(1) == null && missing.Elements[1].Count == 3, "a missing picture file loses only that picture");
+        Storage.SaveCurrent(jumper);
+
         File.WriteAllText(Storage.CurrentFile, "{ not json");
         loaded = Storage.LoadCurrent(out recovery, out _);
         Check(loaded == null && recovery != null && File.Exists(recovery) && !File.Exists(Storage.CurrentFile), "a damaged design is kept as a recovery file");
@@ -286,8 +306,9 @@ static class SelfTest
                 using (var print = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
                     print.Show();
-                    var timerWait = DateTime.Now.AddMilliseconds(600);
-                    while (DateTime.Now < timerWait) { Application.DoEvents(); Thread.Sleep(20); }
+                    var timerWait = DateTime.Now.AddSeconds(8);
+                    while (DateTime.Now < timerWait && print.PreviewsShown == 0) { Application.DoEvents(); Thread.Sleep(20); }
+                    Application.DoEvents();
                     Snap(print, Path.Combine(outDir, "print.png"));
                 }
                 var installed = CardPrinter.InstalledPrinters();
@@ -296,8 +317,9 @@ static class SelfTest
                     settings.ThisPc.Printer = installed.Contains("Microsoft Print to PDF") ? "Microsoft Print to PDF" : installed[0];
                     using var direct = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
                     direct.Show();
-                    var wait = DateTime.Now.AddMilliseconds(600);
-                    while (DateTime.Now < wait) { Application.DoEvents(); Thread.Sleep(20); }
+                    var wait = DateTime.Now.AddSeconds(8);
+                    while (DateTime.Now < wait && direct.PreviewsShown == 0) { Application.DoEvents(); Thread.Sleep(20); }
+                    Application.DoEvents();
                     Snap(direct, Path.Combine(outDir, "print-direct.png"));
                     settings.ThisPc.Printer = "";
                 }
@@ -473,6 +495,161 @@ static class SelfTest
         Log.Add(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
         File.WriteAllLines(Path.Combine(dir, "interact.log"), Log);
         return failures == 0 ? 0 : 1;
+    }
+
+    // ── Bench: speed of dragging, printing, preview and autosave on a busy design ──
+
+    /// <summary>A busy card: the Jumper Tag, two large photos, many text items, QR codes and a barcode.</summary>
+    static Project BusyDesign(string dir)
+    {
+        var p = Templates.All[0].Create();
+        string Photo(int seed)
+        {
+            using var b = new Bitmap(4000, 3000);
+            using (var g = Graphics.FromImage(b))
+            {
+                using var lg = new LinearGradientBrush(new Rectangle(0, 0, 4000, 3000), Color.FromArgb(seed * 40 % 255, 120, 200), Color.FromArgb(240, seed * 70 % 255, 60), 35f);
+                g.FillRectangle(lg, 0, 0, 4000, 3000);
+                var rnd = new Random(seed);
+                for (int i = 0; i < 4000; i++) { using var br = new SolidBrush(Color.FromArgb(rnd.Next(256), rnd.Next(256), rnd.Next(256))); g.FillEllipse(br, rnd.Next(4000), rnd.Next(3000), rnd.Next(8, 90), rnd.Next(8, 90)); }
+            }
+            var path = Path.Combine(dir, $"photo{seed}.jpg");
+            b.Save(path, ImageFormat.Jpeg);
+            return Images.ImportFile(path);
+        }
+        p.Elements[0].Insert(0, new Element { Type = "image", Src = Photo(1), X = 300, Y = 40, W = 150, H = 200, Name = "Photo 1" });
+        p.Elements[0].Insert(1, new Element { Type = "image", Src = Photo(2), X = 60, Y = 100, W = 200, H = 150, Fit = "contain", Name = "Photo 2" });
+        for (int i = 0; i < 14; i++)
+            p.Elements[0].Add(new Element { Type = "text", Text = $"Line {i} of some longer wrapped text for the bench, with words", X = 60 + i % 2 * 200, Y = 120 + i * 12, W = 180, H = 24, Size = 9 + i % 4, Italic = i % 3 == 0, Align = i % 2 == 0 ? "justify" : "left" });
+        p.Elements[0].Add(new Element { Type = "qr", Text = "https://example.com/card/{{CardNo}}", X = 440, Y = 200, W = 70, H = 70 });
+        p.Elements[0].Add(new Element { Type = "barcode", Text = "{{CardNo}}", X = 300, Y = 260, W = 130, H = 30 });
+        return p;
+    }
+
+    static int Bench(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        Storage.OverrideDir = Path.Combine(dir, "data");
+        if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
+        var busy = BusyDesign(dir);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        double Ms() { var t = sw.Elapsed.TotalMilliseconds; sw.Restart(); return t; }
+
+        // autosave
+        Storage.SaveCurrent(busy); Ms();
+        for (int i = 0; i < 3; i++) Storage.SaveCurrent(busy);
+        Log.Add($"autosave: {Ms() / 3:0} ms, file {new FileInfo(Storage.CurrentFile).Length / 1024} KB");
+        sw.Restart(); var back = Storage.LoadCurrent(out _, out int sk);
+        Log.Add($"open saved design: {Ms():0} ms ({back?.Elements[0].Count} items, {sk} skipped)");
+
+        // dragging: frames drawn while an item moves
+        using (var main = new MainForm(new Settings()) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0), WindowState = FormWindowState.Normal, Size = Dpi.S(new Size(1366, 728)) })
+        {
+            main.LoadStartDesign();
+            main.Show(); Application.DoEvents();
+            var canvas = FindAll<CardCanvas>(main).First();
+            var item = canvas.Project.Elements[0].First(e => e.Type == "text");
+            using var frame = new Bitmap(canvas.Width, canvas.Height);
+            canvas.DrawToBitmap(frame, new Rectangle(0, 0, canvas.Width, canvas.Height));   // warm up
+            Ms();
+            for (int i = 0; i < 10; i++) canvas.DrawToBitmap(frame, new Rectangle(0, 0, canvas.Width, canvas.Height));
+            Log.Add($"canvas frame, idle: {Ms() / 10:0.0} ms");
+            using (var direct = new Bitmap(canvas.Width, canvas.Height))
+            using (var dg = Graphics.FromImage(direct))
+            {
+                var cs = Card.CanvasSize(canvas.Project);
+                Ms();
+                for (int i = 0; i < 10; i++) CardRenderer.Draw(dg, canvas.Project, 0, cs.Width, cs.Height, el => el.Text, CardRenderer.Purpose.Editor);
+                Log.Add($"  of which the card itself: {Ms() / 10:0.0} ms");
+            }
+            var at = canvas.PointOf(item);
+            Mouse(canvas, 0x0201, at, 1);
+            Ms();
+            for (int i = 1; i <= 30; i++)
+            {
+                Mouse(canvas, 0x0200, new Point(at.X + i * 3, at.Y + i), 1);
+                canvas.DrawToBitmap(frame, new Rectangle(0, 0, canvas.Width, canvas.Height));
+                if (i == 30) frame.Save(Path.Combine(dir, "drag-frame.png"), ImageFormat.Png);
+            }
+            Log.Add($"canvas frame while dragging: {Ms() / 30:0.0} ms");
+            Mouse(canvas, 0x0202, new Point(at.X + 90, at.Y + 30));
+            main.Close();
+        }
+
+        // printing
+        Ms();
+        using (var first = CardRenderer.RenderSide(busy, 0, 300, "JTG000", CardRenderer.ColorMode.Vivid)) first.Save(Path.Combine(dir, "busy-front.png"), ImageFormat.Png);
+        Log.Add($"first side at 300 DPI (makes the sized picture copies): {Ms():0} ms");
+        for (int i = 1; i <= 4; i++) CardRenderer.RenderSide(busy, 0, 300, "JTG00" + i, CardRenderer.ColorMode.Vivid).Dispose();
+        Log.Add($"each further side at 300 DPI (draw + colour finish): {Ms() / 4:0} ms");
+        using (var prof = new Bitmap(1011, 638, PixelFormat.Format24bppRgb))
+        using (var pg = Graphics.FromImage(prof))
+        {
+            for (int pass = 0; pass < 2; pass++)   // the second pass shows the cost once caches are warm
+            {
+                Ms();
+                CardRenderer.DrawBackground(pg, busy, 0, 1011, 638, CardRenderer.Purpose.Print);
+                var parts = new List<string> { $"background {Ms():0}" };
+                foreach (var kind in new[] { "image", "text", "number", "qr", "barcode" })
+                {
+                    CardRenderer.DrawElements(pg, busy, 0, 1011, 638, el => Numbering.ElementValue(el, "JTG001"), CardRenderer.Purpose.Print, busy.Elements[0].Where(e => e.Type == kind));
+                    parts.Add($"{kind} {Ms():0}");
+                }
+                Log.Add($"  side parts, pass {pass + 1} (ms): " + string.Join(", ", parts));
+            }
+        }
+        using (var plain = CardRenderer.RenderSide(busy, 0, 300, "X", CardRenderer.ColorMode.Standard))
+        {
+            Ms();
+            for (int i = 0; i < 4; i++) CardRenderer.FinishForPrint(plain, CardRenderer.ColorMode.Vivid);
+            Log.Add($"  colour finish alone: {Ms() / 4:0} ms");
+        }
+        if (PrinterSettings.InstalledPrinters.Cast<string>().Contains("Microsoft Print to PDF"))
+        {
+            var pdf = Path.Combine(dir, "bench.pdf");
+            if (File.Exists(pdf)) File.Delete(pdf);
+            var settings = new Settings();
+            settings.ThisPc.Printer = "Microsoft Print to PDF";
+            var target = PrintForm.TargetFor(settings, busy);
+            target.ToFile = pdf;
+            var o = new PrintForm.Options("JTG001", 15, new[] { 0, 1 }, CardRenderer.ColorMode.Vivid);
+            Ms();
+            PrintForm.PrintRun(null, busy, o, target, out _);
+            Log.Add($"print 15 cards (30 pages) to PDF: {Ms() / 1000:0.0} s");
+            // the same 30 pages, blank: the printer driver's own share of that time
+            File.Delete(pdf);
+            CardPrinter.Print(null, 30, (i, dpi) =>
+            {
+                var b = new Bitmap((int)Math.Round(busy.Width / 25.4 * dpi), (int)Math.Round(busy.Height / 25.4 * dpi), PixelFormat.Format24bppRgb);
+                using (var g = Graphics.FromImage(b)) g.Clear(Color.White);
+                return b;
+            }, "bench blank", true, target);
+            Log.Add($"  the same 30 pages blank (driver only): {Ms() / 1000:0.0} s");
+        }
+
+        // print preview: how long the print window is busy drawing first and last card, front and back
+        Ms();
+        foreach (var side in new[] { 0, 1, 0, 1 }) CardRenderer.RenderSide(busy, side, 150, "JTG001", CardRenderer.ColorMode.Vivid).Dispose();
+        Log.Add($"print preview (4 pictures at 150 DPI): {Ms():0} ms");
+        using (var pf = new PrintForm(busy, new Settings { NextCardNumber = "JTG001" }) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+        {
+            pf.Show();
+            var until = DateTime.Now.AddSeconds(10);
+            while (pf.PreviewsShown == 0 && DateTime.Now < until) { Application.DoEvents(); Thread.Sleep(5); }
+            int shown = pf.PreviewsShown;
+            var qty = FindAll<NumBox>(pf).First();
+            Ms();
+            qty.Value = 5;                     // the dialog updates (summary, checks) ...
+            Call(pf, "DrawPreviews");          // ... and starts the preview
+            Log.Add($"print dialog busy after a change: {Ms():0} ms");
+            until = DateTime.Now.AddSeconds(10);
+            while (pf.PreviewsShown == shown && DateTime.Now < until) { Application.DoEvents(); Thread.Sleep(5); }
+            Log.Add($"  new preview on screen after: {Ms():0} ms");
+            pf.Close();
+        }
+
+        File.WriteAllLines(Path.Combine(dir, "bench.log"), Log);
+        return 0;
     }
 
     // ── Probe: which clicks repaint or rebuild the properties panel (a real, on-screen window) ──
