@@ -265,7 +265,7 @@ public class PrintForm : GlassForm
                 Func<string, string> column = o.Data == null ? null : c => o.Data.Value(o.RowOf(0), c);
                 var value = Numbering.ElementValue(el, firstNo, column);
                 if (el.Type is "text" or "number" or "qr" or "barcode" && Numbering.UnfilledToken(value) is { } token) warnings.Add($"{label} has a field that won't be filled in: {token}");
-                if (el.Type == "barcode" && !CardRenderer.CanEncodeBarcode(value)) warnings.Add($"{label} has a barcode that can't be encoded");
+                if (el.Type == "barcode" && !CardRenderer.CanEncodeBarcode(el.Symbology, value)) warnings.Add($"{label} has a {Barcodes.Name(el.Symbology)} barcode that can't hold \"{value}\"");
                 if (el.Type == "qr" && Qr.Modules(value) == null) warnings.Add($"{label} has a QR code with too much content");
             }
             if (project.BackgroundImage(side) is { } bg && !Images.CanDecode(bg)) blocking.Add($"{label} background picture can't be read");
@@ -293,6 +293,7 @@ public class PrintForm : GlassForm
         if (o.Data != null) summary.Text += $" · rows {o.FirstRow + 1}–{o.FirstRow + o.Quantity} of {Path.GetFileName(o.Data.Path)}";
         readinessTitle.Text = $"{project.Width:0.##} × {project.Height:0.##} mm card";
         readinessText.Text = blocking.Count > 0 ? string.Join(" · ", blocking) : warnings.Count > 0 ? "Review: " + string.Join(" · ", warnings) : "Ready to print.";
+        if (resumeNote != null && blocking.Count == 0) { readinessTitle.Text = "Continue the run"; readinessText.Text = resumeNote; }
         tips.SetToolTip(readinessText, readinessText.Text);
         bool issues = blocking.Count + warnings.Count > 0;
         readinessIssues = issues; readiness.Invalidate();
@@ -410,6 +411,9 @@ public class PrintForm : GlassForm
 
     bool printing;
 
+    /// <summary>Tests: print to this file (with Microsoft Print to PDF) instead of asking where to save it.</summary>
+    public static string PrintToFileForTests;
+
     /// <summary>Where cards go: this computer's printer (straight there) or the Windows print dialog.</summary>
     public static CardPrinter.Target TargetFor(Settings settings, Project project)
     {
@@ -419,7 +423,7 @@ public class PrintForm : GlassForm
         return new CardPrinter.Target
         {
             Printer = pc.Printer, OffsetX = pc.OffsetX, OffsetY = pc.OffsetY, Preferences = prefs,
-            CardWidthMm = project.Width, CardHeightMm = project.Height,
+            CardWidthMm = project.Width, CardHeightMm = project.Height, ToFile = PrintToFileForTests,
         };
     }
 
@@ -439,15 +443,15 @@ public class PrintForm : GlassForm
         catch (Exception ex) { Msg.Error(this, ex.Message); }
     }
 
-    /// <summary>Runs a print job and reports problems; true when it printed.</summary>
-    bool Run(Func<CardPrinter.Result> job)
+    /// <summary>Runs a print job and reports problems; null when it failed.</summary>
+    CardPrinter.Result? Run(Func<CardPrinter.Result> job)
     {
         printing = true;
         printButton.Enabled = false;
         UseWaitCursor = true;
-        try { return job() == CardPrinter.Result.Printed; }
-        catch (UserError ex) { Msg.Error(this, ex.Message); return false; }
-        catch (Exception ex) { Msg.Error(this, "Printing failed: " + ex.Message); return false; }
+        try { return job(); }
+        catch (UserError ex) { Msg.Error(this, ex.Message); return null; }
+        catch (Exception ex) { Msg.Error(this, "Printing failed: " + ex.Message); return null; }
         finally
         {
             UseWaitCursor = false;
@@ -457,7 +461,7 @@ public class PrintForm : GlassForm
     }
 
     /// <summary>Prints a run of cards: one page per side, in order, numbered from <c>o.Start</c>.</summary>
-    public static CardPrinter.Result PrintRun(IWin32Window owner, Project project, Options o, CardPrinter.Target target, out string[] numbers)
+    public static CardPrinter.Result PrintRun(IWin32Window owner, Project project, Options o, CardPrinter.Target target, out string[] numbers, CardPrinter.RunControl run = null)
     {
         bool numbered = Numbering.UsesCardNumber(project, o.Sides);
         var nums = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : "").ToArray();
@@ -478,9 +482,17 @@ public class PrintForm : GlassForm
             return CardRenderer.RenderSide(project, side, dpi, nums[card], o.Color, o.Data, o.RowOf(card));
         }
         string range = numbered ? (o.Quantity == 1 ? nums[0] : $"{nums[0]} → {nums[^1]}") : "";
-        try { return CardPrinter.Print(owner, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, target); }
+        run ??= new CardPrinter.RunControl();
+        run.PagesPerCard = pagesPerCard;
+        run.Label ??= i => i >= 0 && i < nums.Length ? nums[i] : "";
+        try { return CardPrinter.Print(owner, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, target, run); }
         finally { foreach (var b in reused.Values) b.Dispose(); }
     }
+
+    public override string HelpTopic => resumeNote != null ? "resume" : "print";
+
+    /// <summary>Shown in the readiness box after a run that didn't fully print: the rest is ready to print.</summary>
+    string resumeNote;
 
     void PrintCards()
     {
@@ -490,28 +502,49 @@ public class PrintForm : GlassForm
         if (blocking.Count > 0) { Msg.Error(this, blocking[0]); return; }
         string[] numbers = null;
         StopPreview();   // the preview and the printer use the same pictures: never both at once
-        if (!Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers))) return;
-        string range = numbered ? (o.Quantity == 1 ? numbers[0] : $"{numbers[0]} → {numbers[^1]}") : "";
-        string result = "printed";
-        if (numbered)
+        var labels = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : o.Data != null ? $"row {o.RowOf(i) + 1}" : "").ToArray();
+        var control = new CardPrinter.RunControl { Label = i => i >= 0 && i < labels.Length ? labels[i] : "" };
+        resumeNote = null;
+        var outcome = Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers, control));
+        if (outcome is not (CardPrinter.Result.Printed or CardPrinter.Result.Stopped)) { UpdateDialog(); return; }
+        bool stopped = outcome == CardPrinter.Result.Stopped;
+        int sent = stopped ? control.CardsSent : o.Quantity;
+
+        // which cards printed correctly: the number moves on past them, and the rest stay here, ready to print
+        bool ask = numbered || o.Data != null || stopped;
+        int good = ask ? PrintResultForm.Ask(this, o.Quantity, sent, stopped, i => labels[i]) : sent;
+        int left = o.Quantity - good;
+        if (numbered && good > 0)
         {
-            string nextRaw = Numbering.RawAt(o.Start, o.Quantity);
-            var answer = Msg.YesNo(this, $"Did {(o.Quantity == 1 ? "card" : $"all {o.Quantity} cards")} {range} print correctly?\n\n" +
-                $"Yes: the next card number becomes {Numbering.ExpandDates(nextRaw)}.\nNo: keep {numbers[0]} as the next number so {(o.Quantity == 1 ? "it" : "they")} can be printed again.");
-            if (answer == DialogResult.Yes) { number.Text = nextRaw; settings.NextCardNumber = nextRaw; result = "printed correctly"; }
-            else result = "to be printed again";
+            string nextRaw = Numbering.RawAt(o.Start, good);
+            number.Text = nextRaw; settings.NextCardNumber = nextRaw;
         }
+        string result = !ask ? "printed"
+            : good == o.Quantity ? "printed correctly"
+            : good == 0 ? "to be printed again"
+            : $"{good} of {o.Quantity} printed correctly, {left} to print";
+
         // the print history: which cards went to which printer, and when
         PrintHistory.Add(new PrintHistory.Entry
         {
-            Time = DateTime.Now, Design = project.Name, Start = o.Start, First = numbered ? numbers[0] : "", Last = numbered ? numbers[^1] : "",
-            Quantity = o.Quantity, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
+            Time = DateTime.Now, Design = project.Name, Start = o.Start, First = numbered && sent > 0 ? numbers[0] : "", Last = numbered && sent > 0 ? numbers[sent - 1] : "",
+            Quantity = sent, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
             Printer = settings.ThisPc.Printer == "" ? "chosen in the Windows dialog" : settings.ThisPc.Printer, Computer = Environment.MachineName,
             DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.FirstRow + 1 : 0, Result = result,
         });
         settings.Save();
-        DialogResult = DialogResult.OK;
-        Close();
+        if (left == 0) { DialogResult = DialogResult.OK; Close(); return; }
+
+        // continue the run: the dialog now holds the cards that are left
+        if (good > 0)
+        {
+            if (o.Data != null) fromRow.Value = Math.Min(fromRow.Maximum, o.FirstRow + good + 1);
+            else quantity.Value = left;
+        }
+        string rest = labels[good] != "" ? $" ({labels[good]}{(left > 1 ? $" → {labels[^1]}" : "")})" : "";
+        resumeNote = good == 0 ? $"Nothing was marked as printed: the same {o.Quantity} card{(o.Quantity == 1 ? "" : "s")} are ready to print again."
+            : $"{good} of {o.Quantity} cards printed. The {left} card{(left == 1 ? "" : "s")} left{rest} are ready: load cards or change the ribbon, then print.";
+        UpdateDialog();
     }
 
     void ShowHistory()

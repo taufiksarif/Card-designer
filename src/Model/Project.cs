@@ -27,8 +27,13 @@ public sealed class Element
     public double GradientAngle = 90;        // shape: gradient direction in degrees (90: top to bottom)
     // Picture framing:
     public string Frame = "rect";            // image: rect, rounded (Radius) or circle
+    public string Symbology = "code128";     // barcode: code128, code39, ean13, datamatrix or pdf417 (Render/Barcodes.cs)
     public double CropZoom = 1;              // image: zoom inside the frame (1: as fitted)
     public double CropX, CropY;              // image: where the picture sits in the frame, -1 (left/top) … 1 (right/bottom)
+    public double Brightness, Contrast;      // image: -100 … 100 (0: as taken)
+    public bool Grayscale;                   // image: black and white
+    public bool AutoFit;                     // text: shrink the font until the text fits its box
+    public bool Field;                       // fill-in mode: staff can change this item's content (and nothing else)
 
     public bool IsText => Type is "text" or "number";
     public bool IsBold => Bold ?? Weight >= 600;
@@ -47,6 +52,10 @@ public sealed class Project
     public string[] Background = { "#ffffff", "#ffffff" };
     public string[] BackgroundFit = { "cover", "cover" };
     public List<Element>[] Elements = { new(), new() };
+    /// <summary>Fonts added by the user, kept inside the design so it prints the same on any computer.</summary>
+    public List<EmbeddedFont> Fonts = new();
+    /// <summary>Opens in fill-in mode: staff fill in the marked fields; the design itself is locked.</summary>
+    public bool FillIn;
 
     public Project Clone()
     {
@@ -54,6 +63,7 @@ public sealed class Project
         p.Background = (string[])Background.Clone();
         p.BackgroundFit = (string[])BackgroundFit.Clone();
         p.Elements = new[] { Elements[0].Select(e => e.Clone()).ToList(), Elements[1].Select(e => e.Clone()).ToList() };
+        p.Fonts = Fonts.ToList();   // font files are shared (they never change)
         return p;
     }
 
@@ -179,6 +189,14 @@ public static class ProjectFile
             Width = Card.ClampMm(Num(o["width"], 85.6)),
             Height = Card.ClampMm(Num(o["height"], 54), 54),
         };
+        p.FillIn = Bool(o["fillIn"]) == true;
+        if (o["fonts"] is JsonArray fontList)
+            foreach (var fn in fontList.OfType<JsonObject>())
+                if (Str(fn["family"]) is { Length: > 0 and <= 100 } fam && Str(fn["data"]) is { Length: > 0 } data)
+                {
+                    p.Fonts.Add(new EmbeddedFont(fam, data));
+                    try { CardStudio.Render.Fonts.Register(Convert.FromBase64String(data)); } catch { }   // a broken font is skipped
+                }
         for (int side = 0; side < 2; side++)
         {
             var name = Card.SideNames[side];
@@ -231,9 +249,15 @@ public static class ProjectFile
             Fill2 = Colors.IsColor(Str(o["fill2"])) ? Str(o["fill2"]) : null,
             GradientAngle = Num(o["gradientAngle"], 90) is var ga && double.IsFinite(ga) ? ga : 90,
             Frame = Str(o["frame"]) is "rounded" or "circle" ? Str(o["frame"]) : "rect",
+            Symbology = CardStudio.Render.Barcodes.Normal(Str(o["symbology"])),
             CropZoom = Math.Clamp(Num(o["cropZoom"], 1), 1, 8),
             CropX = Math.Clamp(Num(o["cropX"], 0), -1, 1),
             CropY = Math.Clamp(Num(o["cropY"], 0), -1, 1),
+            Brightness = Math.Clamp(Num(o["brightness"], 0), -100, 100),
+            Contrast = Math.Clamp(Num(o["contrast"], 0), -100, 100),
+            Grayscale = Bool(o["grayscale"]) == true,
+            AutoFit = Bool(o["autoFit"]) == true,
+            Field = Bool(o["field"]) == true,
             Font = Card.FontChoices.Contains(font) || font != null && font.Length is > 0 and <= 100 && font.All(c => char.IsLetterOrDigit(c) || " ,'-".Contains(c)) ? font : Card.DefaultFont,
             Color = Colors.IsColor(Str(o["color"])) ? Str(o["color"]) : "#172224",
             Fill = Colors.IsColor(Str(o["fill"])) ? Str(o["fill"]) : "#dff0e9",
@@ -287,6 +311,13 @@ public static class ProjectFile
         w.WriteStartObject("backgroundFit");
         w.WriteString("front", p.BackgroundFit[0]); w.WriteString("back", p.BackgroundFit[1]);
         w.WriteEndObject();
+        if (p.FillIn) w.WriteBoolean("fillIn", true);
+        if (p.Fonts.Count > 0)
+        {
+            w.WriteStartArray("fonts");
+            foreach (var font in p.Fonts) { w.WriteStartObject(); w.WriteString("family", font.Family); w.WriteString("data", font.Data); w.WriteEndObject(); }
+            w.WriteEndArray();
+        }
         w.WriteStartObject("elements");
         for (int side = 0; side < 2; side++)
         {
@@ -318,6 +349,12 @@ public static class ProjectFile
         if (e.Stroke != null && e.StrokeWidth > 0) { w.WriteString("stroke", e.Stroke); w.WriteNumber("strokeWidth", e.StrokeWidth); }
         if (e.Fill2 != null) { w.WriteString("fill2", e.Fill2); w.WriteNumber("gradientAngle", e.GradientAngle); }
         if (e.Type == "image" && e.Frame != "rect") w.WriteString("frame", e.Frame);
+        if (e.Type == "barcode" && e.Symbology != "code128") w.WriteString("symbology", e.Symbology);
+        if (e.Brightness != 0) w.WriteNumber("brightness", e.Brightness);
+        if (e.Contrast != 0) w.WriteNumber("contrast", e.Contrast);
+        if (e.Grayscale) w.WriteBoolean("grayscale", true);
+        if (e.AutoFit) w.WriteBoolean("autoFit", true);
+        if (e.Field) w.WriteBoolean("field", true);
         if (e.Type == "image" && (e.CropZoom != 1 || e.CropX != 0 || e.CropY != 0)) { w.WriteNumber("cropZoom", Math.Round(e.CropZoom, 4)); w.WriteNumber("cropX", Math.Round(e.CropX, 4)); w.WriteNumber("cropY", Math.Round(e.CropY, 4)); }
         w.WriteEndObject();
     }
@@ -340,3 +377,6 @@ public static class ProjectFile
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 }
+
+/// <summary>A font file the user added, kept inside the design (base64 of the .ttf / .otf file).</summary>
+public sealed record EmbeddedFont(string Family, string Data);

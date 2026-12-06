@@ -28,6 +28,11 @@ public class CardCanvas : Control
     Element selected, hover;
     readonly List<Element> selection = new();
     public bool ShowSafeArea = true;
+    public bool ShowGrid;
+    /// <summary>Fill-in mode: only items marked as fields can be selected, and only their content changes.</summary>
+    public bool FillIn;
+    public event Action<PointF?> PointerMoved;       // the pointer's place on the card in mm (null: off the card)
+    public event Action<Element> PictureRequested;   // fill-in mode: double-click on a photo field
     public const double SafeMm = 3;
 
     public event Action SelectionChanged;
@@ -173,7 +178,7 @@ public class CardCanvas : Control
     }
     PointF RotateHandleLocal(Element e) => new(0, -Half(e).Height - 22 * Dpi);
 
-    bool SingleEditable => selection.Count == 1 && selected != null && !selected.Locked && cropping == null;
+    bool SingleEditable => selection.Count == 1 && selected != null && !selected.Locked && cropping == null && !FillIn;
 
     string HandleAt(Point p)
     {
@@ -227,6 +232,8 @@ public class CardCanvas : Control
         using (var ep = Theme.Round(new RectangleF(o.X - 0.5f, o.Y - 0.5f, size.Width, size.Height), 5 * Dpi))
             g.DrawPath(edge, ep);
 
+        if (ShowGrid) PaintGrid(g, o, size);
+        PaintRulers(g, o, size);
         if (ShowSafeArea)
         {
             // the 3 mm safe area: keep important text inside it
@@ -241,7 +248,8 @@ public class CardCanvas : Control
             foreach (var x in guidesX) g.DrawLine(pen, x, o.Y - 8 * Dpi, x, o.Y + size.Height + 8 * Dpi);
             foreach (var y in guidesY) g.DrawLine(pen, o.X - 8 * Dpi, y, o.X + size.Width + 8 * Dpi, y);
         }
-        if (hover != null && !IsSelected(hover)) Outline(g, hover, Color.FromArgb(150, Theme.Selection), false);
+        if (FillIn) foreach (var el in Project.Elements[Side].Where(x => x.Field && !IsSelected(x))) Outline(g, el, Color.FromArgb(170, Theme.Accent), true);   // what staff can fill in
+        if (hover != null && !IsSelected(hover) && !FillIn) Outline(g, hover, Color.FromArgb(150, Theme.Selection), false);
         foreach (var el in selection.Where(Project.Elements[Side].Contains))
             Outline(g, el, el == selected || selection.Count == 1 ? Theme.Selection : Color.FromArgb(190, Theme.Selection), el.Locked);
         if (SingleEditable && Project.Elements[Side].Contains(selected)) Handles(g, selected);
@@ -437,6 +445,7 @@ public class CardCanvas : Control
             return;
         }
         var hit = ElementAt(e.Location);
+        if (FillIn && e.Button == MouseButtons.Right) return;
         if (e.Button == MouseButtons.Right)
         {
             EndInlineEdit();
@@ -454,6 +463,7 @@ public class CardCanvas : Control
             if (Hit(cropping, e.Location)) { mode = Mode.Crop; start = cropping.Clone(); Capture = true; DropLayers(); return; }
             EndCrop();
         }
+        if (FillIn) { Selected = hit != null && hit.Field ? hit : null; return; }   // fill-in mode: only the marked fields, and they don't move
         var handle = HandleAt(e.Location);
         if (handle != null)
         {
@@ -489,6 +499,8 @@ public class CardCanvas : Control
         base.OnMouseDoubleClick(e);
         var hit = ElementAt(e.Location);
         if (hit == null || e.Button != MouseButtons.Left) return;
+        if (FillIn && !hit.Field) return;
+        if (FillIn && hit.Type == "image") { PictureRequested?.Invoke(hit); return; }
         if (hit.IsText) BeginInlineEdit(hit);
         else if (hit.Type == "image" && !hit.Locked) BeginCrop(hit);
     }
@@ -497,6 +509,9 @@ public class CardCanvas : Control
     {
         base.OnMouseMove(e);
         if (Project == null) return;
+        var atMm = MmAt(e.Location);
+        if (atMm != pointerMm) { pointerMm = atMm; Invalidate(); }
+        PointerMoved?.Invoke(atMm);
         if (mode == Mode.None)
         {
             var handle = HandleAt(e.Location);
@@ -551,7 +566,7 @@ public class CardCanvas : Control
             Edited?.Invoke(finished switch { Mode.Move => "move", Mode.Resize => "resize", Mode.Rotate => "rotate", _ => "crop:" + cropping?.Id });
     }
 
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hover != null) { hover = null; Invalidate(); } }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); PointerMoved?.Invoke(null); pointerMm = null; hover = null; Invalidate(); }
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
@@ -581,6 +596,85 @@ public class CardCanvas : Control
         return a < 22.5 || a >= 157.5 ? Cursors.SizeWE : a < 67.5 ? Cursors.SizeNWSE : a < 112.5 ? Cursors.SizeNS : Cursors.SizeNESW;
     }
 
+    // ── Rulers and grid in millimetres ──
+
+    float PxPerMm => CardSize.Width / (float)Project.Width;
+    /// <summary>The grid's step: 1 mm when zoomed in enough to see it, else 5 mm.</summary>
+    double GridMm => PxPerMm >= 8 ? 1 : 5;
+
+    void AddGridLines(List<double> xs, List<double> ys)
+    {
+        double step = GridMm;
+        for (double mm = step; mm < Project.Width; mm += step) xs.Add(mm / Project.Width * Card.W);
+        for (double mm = step; mm < Project.Height; mm += step) ys.Add(mm / Project.Height * Card.H);
+    }
+
+    PointF? MmAt(Point p)
+    {
+        var o = Origin; var s = CardSize;
+        if (p.X < o.X || p.Y < o.Y || p.X > o.X + s.Width || p.Y > o.Y + s.Height) return null;
+        return new PointF((p.X - o.X) / s.Width * (float)Project.Width, (p.Y - o.Y) / s.Height * (float)Project.Height);
+    }
+
+    void PaintGrid(Graphics g, PointF o, SizeF size)
+    {
+        float ppm = PxPerMm, step = (float)GridMm;
+        using var minor = new Pen(Color.FromArgb(Theme.Dark ? 34 : 26, 20, 60, 140));
+        using var major = new Pen(Color.FromArgb(Theme.Dark ? 70 : 55, 20, 60, 140));
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.None;
+        g.SetClip(new RectangleF(o.X, o.Y, size.Width, size.Height));
+        for (float mm = step; mm < Project.Width; mm += step)
+        {
+            float x = o.X + mm * ppm;
+            g.DrawLine(Math.Abs(mm % 10) < 0.01f ? major : minor, x, o.Y, x, o.Y + size.Height);
+        }
+        for (float mm = step; mm < Project.Height; mm += step)
+        {
+            float y = o.Y + mm * ppm;
+            g.DrawLine(Math.Abs(mm % 10) < 0.01f ? major : minor, o.X, y, o.X + size.Width, y);
+        }
+        g.Restore(state);
+    }
+
+    /// <summary>Rulers along the card's top and left edges: a tick every mm (or 5 mm when small), numbers every 10 mm.</summary>
+    void PaintRulers(Graphics g, PointF o, SizeF size)
+    {
+        float ppm = PxPerMm, band = 16 * Dpi, gap = 4 * Dpi;
+        var top = new RectangleF(o.X, o.Y - band - gap, size.Width, band);
+        var left = new RectangleF(o.X - band - gap, o.Y, band, size.Height);
+        using var bg = new SolidBrush(Color.FromArgb(Theme.Dark ? 120 : 170, Theme.Surface));
+        using var tick = new Pen(Color.FromArgb(160, Theme.Muted));
+        using var fontBrush = new SolidBrush(Theme.Muted);
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.None;
+        g.FillRectangle(bg, top);
+        g.FillRectangle(bg, left);
+        float minorStep = ppm >= 3 ? 1 : 5;
+        bool labels = ppm * 10 >= 22 * Dpi;
+        for (float mm = 0; mm <= Project.Width + 0.01f; mm += minorStep)
+        {
+            float x = o.X + mm * ppm, len = Math.Abs(mm % 10) < 0.01f ? band * 0.7f : Math.Abs(mm % 5) < 0.01f ? band * 0.45f : band * 0.25f;
+            g.DrawLine(tick, x, top.Bottom, x, top.Bottom - len);
+            if (labels && Math.Abs(mm % 10) < 0.01f && mm > 0) TextRenderer.DrawText(g, ((int)mm).ToString(), Theme.Eyebrow, new Point((int)x + 2, (int)top.Y), Theme.Muted, TextFormatFlags.NoPadding);
+        }
+        for (float mm = 0; mm <= Project.Height + 0.01f; mm += minorStep)
+        {
+            float y = o.Y + mm * ppm, len = Math.Abs(mm % 10) < 0.01f ? band * 0.7f : Math.Abs(mm % 5) < 0.01f ? band * 0.45f : band * 0.25f;
+            g.DrawLine(tick, left.Right, y, left.Right - len, y);
+            if (labels && Math.Abs(mm % 10) < 0.01f && mm > 0) TextRenderer.DrawText(g, ((int)mm).ToString(), Theme.Eyebrow, new Point((int)left.X, (int)y + 1), Theme.Muted, TextFormatFlags.NoPadding);
+        }
+        // where the pointer is
+        if (pointerMm is { } p)
+        {
+            using var mark = new Pen(Theme.Accent, 1.5f * Dpi);
+            g.DrawLine(mark, o.X + p.X * ppm, top.Y, o.X + p.X * ppm, top.Bottom);
+            g.DrawLine(mark, left.X, o.Y + p.Y * ppm, left.Right, o.Y + p.Y * ppm);
+        }
+        g.Restore(state);
+    }
+    PointF? pointerMm;
+
     // ── Snapping ──
 
     /// <summary>Lines items snap to, in card units: the card's edges and centre, the safe area, and the edges and
@@ -590,6 +684,7 @@ public class CardCanvas : Control
         double sx = SafeMm / Project.Width * Card.W, sy = SafeMm / Project.Height * Card.H;
         var xs = new List<double> { 0, Card.W / 2, Card.W, sx, Card.W - sx };
         var ys = new List<double> { 0, Card.H / 2, Card.H, sy, Card.H - sy };
+        if (ShowGrid) AddGridLines(xs, ys);   // with the grid on, items snap to it too
         var set = moving.ToHashSet();
         foreach (var el in Project.Elements[Side].Where(el => !set.Contains(el)))
         {
@@ -816,6 +911,7 @@ public class CardCanvas : Control
         if (e.KeyCode == Keys.Space) { spaceDown = true; Cursor = Cursors.SizeAll; e.Handled = true; return; }   // Space + drag scrolls
         if (cropping != null && e.KeyCode is Keys.Enter or Keys.Escape) { e.Handled = true; EndCrop(); return; }
         if (selection.Count == 0) return;
+        if (FillIn && !(e.KeyCode == Keys.Enter && selected?.IsText == true && selected.Field)) return;   // fill-in mode: the design stays put
         if (e.KeyCode is Keys.Delete or Keys.Back) { e.Handled = true; DeleteRequested?.Invoke(); return; }
         if (e.KeyCode == Keys.Escape) { e.Handled = true; Selected = null; return; }
         if (e.KeyCode == Keys.Enter && selection.Count == 1 && selected.IsText) { e.Handled = true; BeginInlineEdit(selected); return; }

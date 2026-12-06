@@ -101,6 +101,27 @@ static class SelfTest
         bool finder = qr != null && Enumerable.Range(0, 7).All(i => qr[0, i] && qr[i, 0] && qr[6, i]) && !qr[1, 1] && qr[2, 2];
         Check(finder, "QR has its finder pattern at the corner (no quiet zone)");
         Check(Qr.Modules(new string('x', 5000)) == null, "QR refuses content that is too long");
+        // every barcode type, drawn on a card as it prints, is read back by a scanner (ZXing)
+        foreach (var (type, content, expect) in new[]
+        {
+            ("code128", "JTG001-x", "JTG001-x"), ("code39", "JTG-001", "JTG-001"), ("ean13", "590123412345", "5901234123457"),
+            ("datamatrix", "Anna Berg · Sales · JTG001", "Anna Berg · Sales · JTG001"), ("pdf417", "ANNA BERG|SALES|JTG001|2027-12-31", "ANNA BERG|SALES|JTG001|2027-12-31"),
+        })
+        {
+            var cardWithCode = new Project();
+            bool square = type == "datamatrix";
+            double cw = square ? 200 : 440, ch = square ? 200 : type == "pdf417" ? 160 : 110;   // centred, as a scanner is aimed at the code
+            cardWithCode.Elements[0].Add(new Element { Type = "barcode", Symbology = type, Text = content, X = (Card.W - cw) / 2, Y = (Card.H - ch) / 2, W = cw, H = ch });
+            using var printed = CardRenderer.RenderSide(cardWithCode, 0, 300, "", CardRenderer.ColorMode.Standard);
+            string read = Scan(printed);
+            printed.Save(Path.Combine(dir, $"code-{type}.png"), ImageFormat.Png);
+            Check(read == expect, $"{Barcodes.Name(type)} prints and scans back ({read ?? "not read"})");
+        }
+        Check(!Barcodes.CanEncode("ean13", "5901234123458") && !Barcodes.CanEncode("ean13", "12AB") && !Barcodes.CanEncode("code39", "lower"), "EAN-13 refuses a wrong check digit or letters; Code 39 refuses small letters");
+        var withType = new Project(); withType.Elements[0].Add(new Element { Type = "barcode", Symbology = "pdf417", Text = "x" }); withType.Elements[0].Add(new Element { Type = "barcode", Text = "y" });
+        var typeJson = ProjectFile.ToJson(withType);
+        var roundTrip = ProjectFile.Parse(typeJson, out _);
+        Check(roundTrip.Elements[0][0].Symbology == "pdf417" && roundTrip.Elements[0][1].Symbology == "code128" && typeJson.Split("symbology").Length == 2, "the barcode type is saved and opened (Code 128 writes nothing, as the web version)");
 
         // ── Rendering ──
         using (var front = CardRenderer.RenderSide(jumper, 0, 300, "JTH042", CardRenderer.ColorMode.Standard))
@@ -232,6 +253,81 @@ static class SelfTest
         // template pictures
         using (var thumb = TemplateForm.Thumbnail(jumper, 152)) Check(thumb.Width == 152 && thumb.Height == 96, "template pictures are drawn at the card's shape");
 
+        // ── Shrink to fit, photo tools, fonts, library, face framing ──
+        Bitmap Side0(Project p) => CardRenderer.RenderSide(p, 0, 300, "", CardRenderer.ColorMode.Standard);
+        int DarkIn(Bitmap b, double x, double y, double w, double h) => DarkPixels(b, Box(null, x, y, w, h, b));
+        var longWord = new Project();
+        longWord.Elements[0].Add(new Element { Type = "text", Text = "SUPERCALIFRAGILISTIC", X = 20, Y = 20, W = 120, H = 40, Size = 30, Color = "#000000" });
+        var fitted = longWord.Clone(); fitted.Elements[0][0].AutoFit = true;
+        using (var over = Side0(longWord)) using (var fit = Side0(fitted))
+        {
+            (int left, int right, int top, int bottom) Ink(Bitmap b)
+            {
+                int l = b.Width, r = -1, t = b.Height, bo = -1;
+                for (int y = 0; y < b.Height / 3; y++) for (int x = 0; x < b.Width; x++) if (b.GetPixel(x, y).R < 100) { l = Math.Min(l, x); r = Math.Max(r, x); t = Math.Min(t, y); bo = Math.Max(bo, y); }
+                return (l, r, t, bo);
+            }
+            var o = Ink(over); var fi = Ink(fit);
+            int boxRight = (int)(140 / Card.W * fit.Width);
+            Check(fi.right <= boxRight + 1 && fi.right - fi.left > (int)(100 / Card.W * fit.Width) && fi.bottom - fi.top < (o.bottom - o.top) * 0.75,
+                "Shrink to fit makes long text fit its box (smaller, and the whole word shows)");
+        }
+        Check(ProjectFile.Parse(ProjectFile.ToJson(fitted), out _).Elements[0][0].AutoFit, "Shrink to fit is saved");
+
+        var colourful = new Project();
+        string RedPicture() { using var b = new Bitmap(40, 40); using (var g = Graphics.FromImage(b)) g.Clear(Color.FromArgb(200, 40, 40)); using var ms = new MemoryStream(); b.Save(ms, ImageFormat.Png); return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray()); }
+        var redPic = RedPicture();
+        colourful.Elements[0].Add(new Element { Type = "image", Src = redPic, X = 0, Y = 0, W = 100, H = 100 });
+        colourful.Elements[0].Add(new Element { Type = "image", Src = redPic, X = 120, Y = 0, W = 100, H = 100, Grayscale = true });
+        colourful.Elements[0].Add(new Element { Type = "image", Src = redPic, X = 240, Y = 0, W = 100, H = 100, Brightness = 60 });
+        colourful.Elements[0].Add(new Element { Type = "image", Src = redPic, X = 360, Y = 0, W = 100, H = 100, Contrast = -80 });
+        using (var cb = Side0(colourful))
+        {
+            Color At(double x) => cb.GetPixel((int)(x / Card.W * cb.Width), (int)(50 / Card.H * cb.Height));
+            Color plain = At(50), gray = At(170), bright = At(290), flat = At(410);
+            Check(Math.Abs(gray.R - gray.G) < 3 && Math.Abs(gray.G - gray.B) < 3, "Black and white makes a photo grey");
+            Check(bright.G > plain.G + 40 && bright.R >= plain.R, "Brightness lightens a photo");
+            Check(Math.Abs(flat.R - flat.G) < Math.Abs(plain.R - plain.G) - 60, "less contrast flattens a photo");
+        }
+        var adjusted = ProjectFile.Parse(ProjectFile.ToJson(colourful), out _).Elements[0];
+        Check(adjusted[1].Grayscale && adjusted[2].Brightness == 60 && adjusted[3].Contrast == -80, "photo settings are saved");
+
+        // a user font: added to the library, kept inside a design that uses it, used for drawing
+        var fontFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "consola.ttf");
+        if (File.Exists(fontFile))
+        {
+            var family = Library.AddFont(fontFile);
+            Check(family == "Consolas" && Library.FontFamilies.Contains("Consolas") && File.Exists(Path.Combine(Library.FontsDir, "consola.ttf")), "a font file joins the library");
+            var withFont = new Project();
+            withFont.Fonts.Add(new EmbeddedFont(family, Convert.ToBase64String(Library.FontBytes(family))));
+            withFont.Elements[0].Add(new Element { Type = "text", Text = "iiiiiiiiii", X = 10, Y = 10, W = 500, H = 40, Size = 30, Font = "Consolas, sans-serif", Color = "#000000" });
+            var reopenedFont = ProjectFile.Parse(ProjectFile.ToJson(withFont), out _);
+            Check(reopenedFont.Fonts.Count == 1 && reopenedFont.Fonts[0].Family == "Consolas", "a design keeps its fonts inside it");
+            var dmSans = withFont.Clone(); dmSans.Elements[0][0].Font = Card.DefaultFont;
+            using (var mono = Side0(withFont)) using (var dm = Side0(dmSans))
+            {
+                int RightMost(Bitmap b) { for (int x = b.Width - 1; x >= 0; x--) for (int y = 0; y < b.Height / 4; y++) if (b.GetPixel(x, y).R < 100) return x; return 0; }
+                Check(RightMost(mono) > RightMost(dm) * 1.5, "text is drawn in the user's font (a monospaced i is much wider)");
+            }
+        }
+        else Log.Add("SKIP user font: consola.ttf not found");
+        var libPic = Library.AddPicture(redPic, "Red logo.png");
+        Check(File.Exists(libPic) && Library.Pictures().Contains(libPic), "pictures join the library");
+
+        // face framing: the face ends up centred across and a little above the middle, about 45 % of the frame high
+        var portrait = new Element { Type = "image", Src = redPic, W = 100, H = 140 };
+        var cardP = new Project();
+        FaceFit.Apply(portrait, cardP, new RectangleF(0.55f, 0.2f, 0.2f, 0.15f), 800, 600);
+        {
+            double bw = portrait.W / Card.W * cardP.Width, bh = portrait.H / Card.H * cardP.Height;
+            double s = Math.Max(bw / 800, bh / 600) * portrait.CropZoom, dw = 800 * s, dh = 600 * s;
+            double left = (bw - dw) / 2 * (1 + portrait.CropX), top = (bh - dh) / 2 * (1 + portrait.CropY);
+            double fx = left + 0.65 * 800 * s, fy = top + 0.275 * 600 * s, fh = 0.15 * 600 * s;
+            Check(Math.Abs(fx / bw - 0.5) < 0.02 && Math.Abs(fy / bh - 0.42) < 0.02 && Math.Abs(fh / bh - 0.45) < 0.02 && left <= 1e-6 && top <= 1e-6 && left + dw >= bw - 1e-6,
+                $"Fit the face centres the face and fills the frame (zoom {portrait.CropZoom:0.00})");
+        }
+        Check(FaceFit.Available, "Windows face detection is available here");
+
         // ── Printing, the TeamWork way: a printer per computer, straight to it ──
         // paper: card printers list their card sizes in portrait
         PaperSize P(string n, int w, int h) => new(n, w, h);
@@ -291,10 +387,36 @@ static class SelfTest
                 "Card Studio self-test", true, target);
             for (int i = 0; i < 50 && (!File.Exists(pdf) || new FileInfo(pdf).Length == 0); i++) Thread.Sleep(100);
             Check(result == CardPrinter.Result.Printed && drawn == 4 && File.Exists(pdf) && new FileInfo(pdf).Length > 10000, $"prints 4 pages straight to the printer, drawn at its {usedDpi} dpi");
+            // stop after this card: asked while card 2 prints, the run ends after card 2's back, and what was sent prints
+            var stopPdf = Path.Combine(dir, "print-stopped.pdf");
+            if (File.Exists(stopPdf)) File.Delete(stopPdf);
+            var stopTarget = new CardPrinter.Target { Printer = "Microsoft Print to PDF", ToFile = stopPdf, CardWidthMm = jumper.Width, CardHeightMm = jumper.Height };
+            var control = new CardPrinter.RunControl();
+            control.PageSent += page => { if (page == 2) control.StopRequested = true; };   // page 2: card 2's front
+            var stopOptions = new PrintForm.Options("JTH001", 3, new[] { 0, 1 }, CardRenderer.ColorMode.Vivid);
+            var stopped = PrintForm.PrintRun(null, jumper, stopOptions, stopTarget, out var stoppedNumbers, control);
+            for (int i = 0; i < 50 && (!File.Exists(stopPdf) || new FileInfo(stopPdf).Length == 0); i++) Thread.Sleep(100);
+            int pdfPages = File.Exists(stopPdf) ? System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(stopPdf, System.Text.Encoding.Latin1), @"/Type\s*/Page[^s]").Count : -1;
+            Check(stopped == CardPrinter.Result.Stopped && control.CardsSent == 2 && control.PagesSent == 4 && pdfPages == 4,
+                $"stop after this card ends a run between cards: 2 of 3 cards sent, front and back ({pdfPages} pages printed)");
             var t2 = PrintForm.TargetFor(new Settings(), jumper);
             Check(t2.CardWidthMm == 85.6 && t2.Printer == "", "without a chosen printer the Windows print dialog is used");
         }
         else Log.Add("SKIP printing: Microsoft Print to PDF is not installed");
+
+        // ── The user manual: built in, every F1 topic and every link inside it lead somewhere ──
+        var manualHtml = Manual.Html();
+        var version = typeof(Manual).Assembly.GetName().Version.ToString(3);
+        Check(manualHtml.Contains("Version " + version) && !manualHtml.Contains("{{VERSION}}"), "the manual shows this version: " + version);
+        var topics = Manual.Topics();
+        Check(topics.Count >= 15, $"the manual has its topics ({topics.Count})");
+        var missingTopics = Manual.HelpTopics.Where(t => !topics.Contains(t)).ToList();
+        Check(missingTopics.Count == 0, "every F1 topic is in the manual: " + string.Join(", ", missingTopics));
+        var brokenLinks = System.Text.RegularExpressions.Regex.Matches(manualHtml, "href=\"#([a-z]+)\"").Select(m => m.Groups[1].Value).Where(t => !topics.Contains(t)).Distinct().ToList();
+        Check(brokenLinks.Count == 0, "every link inside the manual leads to a topic: " + string.Join(", ", brokenLinks));
+        Check(!System.Text.RegularExpressions.Regex.IsMatch(manualHtml, "Team ?Work", System.Text.RegularExpressions.RegexOptions.IgnoreCase), "the manual is Card Studio's own (no other program named)");
+        var go = Manual.Write("print");
+        Check(File.Exists(go) && File.ReadAllText(go).Contains("#print") && File.Exists(Path.Combine(Path.GetDirectoryName(go), "Card Studio manual.html")), "F1 writes the manual and a page that opens it at the topic");
 
         var logPath = Path.Combine(dir, "selftest.log");
         Log.Add(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
@@ -368,6 +490,60 @@ static class SelfTest
                 canvas.Selected = pic; Application.DoEvents();
                 Snap(main, Path.Combine(outDir, $"main-picture{tag}.png"));
                 canvas.Project.Elements[0].Remove(pic); canvas.Selected = null; canvas.DesignChanged();
+            }
+            // rulers and the grid, and a picture's photo tools
+            canvas.ShowGrid = true;
+            var photo = new Element { Type = "image", Src = canvas.Project.BackgroundImage(1), X = 330, Y = 60, W = 120, H = 120, Frame = "circle", Name = "Photo", Brightness = 15, Contrast = 10, Grayscale = true, Field = true };
+            canvas.Project.Elements[0].Add(photo); canvas.DesignChanged();
+            canvas.Selected = photo; Application.DoEvents();
+            var fitFace = FindAll<FlatButton>(main).FirstOrDefault(bt => bt.Text.Contains("Fit the face"));
+            if (fitFace != null) FindAll<GlassScroll>(main).First(gs => gs.Contains(fitFace)).ShowControl(fitFace);
+            Application.DoEvents();
+            Snap(main, Path.Combine(outDir, $"main-photo{tag}.png"));
+            canvas.ShowGrid = false;
+            // fill-in mode
+            var named = canvas.Project.Elements[0].First(e => e.Type == "text" && !e.Locked);
+            named.Field = true;
+            CallWith(main, "SetFillIn", true); Application.DoEvents();
+            Snap(main, Path.Combine(outDir, $"main-fillin{tag}.png"));
+            canvas.Project.FillIn = false; canvas.FillIn = false; named.Field = false;
+            canvas.Project.Elements[0].Remove(photo); canvas.Selected = null; canvas.DesignChanged();
+            CallWith(main, "RefreshAll"); Application.DoEvents();
+            // a Data Matrix barcode's properties, the printing window and the after-printing question
+            var code = new Element { Type = "barcode", Symbology = "datamatrix", Text = "{{CardNo}}", X = 380, Y = 150, W = 100, H = 100, Name = "Barcode" };
+            canvas.Project.Elements[0].Add(code); canvas.DesignChanged();
+            canvas.Selected = code; Application.DoEvents();
+            Snap(main, Path.Combine(outDir, $"main-barcode{tag}.png"));
+            canvas.Project.Elements[0].Remove(code); canvas.Selected = null; canvas.DesignChanged(); Application.DoEvents();
+            bool busy = true;
+            var progress = new CardPrinter.RunControl { PagesPerCard = 2, Label = i => Numbering.At("JTG001", i) };
+            progress.Sent(47);
+            using (var pw = new PrintProgressForm(progress, 100, "Card Studio JTG001 → JTG050", "Card Printer", () => busy) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                pw.Show(); Application.DoEvents(); Thread.Sleep(200); Application.DoEvents();
+                Snap(pw, Path.Combine(outDir, $"printing{tag}.png"));
+                busy = false; pw.Close();
+            }
+            using (var ask = new PrintResultForm(50, 24, true, i => Numbering.At("JTG001", i)) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                ask.Show(); Application.DoEvents();
+                var someButton = FindAll<FlatButton>(ask).First(bt => bt.Text.StartsWith("Some"));
+                typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(someButton, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Snap(ask, Path.Combine(outDir, $"printed-some{tag}.png"));
+            }
+            // the library
+            if (Library.Pictures().Count == 0)
+            {
+                Library.AddPicture(canvas.Project.BackgroundImage(1), "Company logo.png");
+                try { Library.AddFont(@"C:\Windows\Fonts\consola.ttf"); } catch { }
+                settings.BrandColors.AddRange(new[] { "#1F3B63", "#E8A33D", "#2E8B57", "#C0392B" });
+                ColorWell.Brand = settings.BrandColors.ToList();
+            }
+            using (var lib = new LibraryForm(settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                lib.Show(); Application.DoEvents();
+                Snap(lib, Path.Combine(outDir, $"library{tag}.png"));
             }
             if (!dark)
             {
@@ -446,10 +622,13 @@ static class SelfTest
         Mouse(c, 0x0202, to);                   // WM_LBUTTONUP
     }
     static void Key(Control c, Keys k) { SendMessage(c.Handle, 0x0100, (IntPtr)(int)k, IntPtr.Zero); Application.DoEvents(); }
+    static object CallWith(object o, string method, params object[] args) =>
+        o.GetType().GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public).Invoke(o, args);
     static void Call(object o, string method) => o.GetType().GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(o, null);
 
     static int Interact(string dir)
     {
+        Msg.Silent = true;   // a message box must never stop the test
         Directory.CreateDirectory(dir);
         Storage.OverrideDir = Path.Combine(dir, "data");
         if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
@@ -578,8 +757,6 @@ static class SelfTest
         Check(canvas.Selected.X > nx, "arrow keys nudge");
 
         // ── Multi-select, snapping, copy/paste, zoom, typing on the card, picture framing ──
-        object CallWith(object o, string method, params object[] args) =>
-            o.GetType().GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public).Invoke(o, args);
         var items = canvas.Project.Elements[0];
         var a1 = items.First(e => e.Type == "text" && !e.Locked);
         var a2 = items.Last(e => e.Type == "text" && !e.Locked && e != a1);
@@ -642,11 +819,100 @@ static class SelfTest
         Check(canvas.Cropping == framed && framed.CropX < 0, "dragging inside a framed picture moves the picture, not the frame");
         canvas.EndCrop();
 
+        // ── Grid snapping, rulers, fill-in mode ──
+        canvas.ShowGrid = true;
+        var gridItem = canvas.Project.Elements[0].First(e => e.Type == "text" && !e.Locked);
+        var gp = canvas.PointOf(gridItem);
+        Drag(canvas, gp, gp);   // a click: the item on top at that point is the one a drag moves
+        gridItem = canvas.Selected ?? gridItem;
+        double mmPerUnit = canvas.Project.Width / Card.W, pxPerMm = FindUnit(canvas) / mmPerUnit;
+        // aim 0.4 mm past a grid line that no other item's edge or centre is near (those are snap lines too)
+        double left0 = gridItem.X * mmPerUnit, wMm0 = gridItem.W * mmPerUnit;
+        var others = canvas.Project.Elements[0].Where(e => e != gridItem).SelectMany(e => new[] { e.X, e.X + e.W / 2, e.X + e.W }).Select(u => u * mmPerUnit)
+            .Concat(new[] { 0, 3, canvas.Project.Width / 2, canvas.Project.Width - 3, canvas.Project.Width }).ToList();
+        double wanted = Enumerable.Range(1, 20).Select(k => k * 5.0).Where(g => g + wMm0 < canvas.Project.Width - 1)
+            .OrderBy(g => Math.Abs(g - left0))
+            .First(g => new[] { 0, wMm0 / 2, wMm0 }.All(off => others.All(o => Math.Abs(o - (g + 0.4 + off)) > 1.2)));
+        Drag(canvas, gp, new Point(gp.X + (int)Math.Round((wanted + 0.4 - left0) * pxPerMm), gp.Y));   // 0.4 mm past a grid line
+        double leftMm = gridItem.X * mmPerUnit;
+        double wMm = gridItem.W * mmPerUnit;
+        double step = pxPerMm >= 8 ? 1 : 5;   // the grid is 1 mm when zoomed in enough
+        bool OnGrid(double mm) => Math.Abs(mm / step - Math.Round(mm / step)) * step < 0.05;   // the left edge, centre or right edge, whichever was nearest
+        Check(Math.Abs(leftMm - left0) > 0.2 &&(OnGrid(leftMm) || OnGrid(leftMm + wMm / 2) || OnGrid(leftMm + wMm)), $"with the grid on, a dragged item snaps to it (left {leftMm:0.00} mm, width {wMm:0.00} mm)");
+        canvas.ShowGrid = false;
+        Call(main, "Undo");
+
+        var fieldItem = canvas.Project.Elements[0].First(e => e.Type == "text" && !e.Locked);
+        var fixedItem = canvas.Project.Elements[0].Last(e => e.Type == "text" && !e.Locked && e != fieldItem);
+        canvas.Selected = fieldItem; Application.DoEvents();
+        var fieldButtons = FindAll<FlatButton>(main).Where(bt => bt.Text.EndsWith("Fill-in field")).ToList();
+        FindAll<GlassScroll>(main).First(gs => gs.Contains(fieldButtons[0])).ShowControl(fieldButtons[0]); Application.DoEvents();
+        ClickControl(fieldButtons[0]);
+        Application.DoEvents();
+        fieldItem = canvas.Project.Elements[0].First(e => e.Id == fieldItem.Id);
+        Check(fieldItem.Field, "an item is marked as a fill-in field");
+        CallWith(main, "SetFillIn", true); Application.DoEvents();
+        Check(canvas.FillIn && FindAll<Caption>(main).Any(c => c.Text == "Fill in the card"), "fill-in mode shows the fill-in form");
+        Check(!FindAll<FlatButton>(main).First(bt => bt.Text == "Text").Enabled && !FindAll<LayerList>(main).First().CanSelect, "fill-in mode puts away the Add buttons and the layers");
+        fixedItem = canvas.Project.Elements[0].First(e => e.Id == fixedItem.Id);
+        double fx0 = fixedItem.X;
+        var fp = canvas.PointOf(fixedItem);
+        Drag(canvas, fp, new Point(fp.X + 40, fp.Y + 10));
+        Check(fixedItem.X == fx0 && canvas.Selected == null, "in fill-in mode the rest of the design can't be moved or selected");
+        var fieldBox = FindAll<TextBox>(main).FirstOrDefault(t => t.Text == fieldItem.Text.Replace("\n", "\r\n"));
+        if (fieldBox == null) Log.Add("  field text " + fieldItem.Text + " | boxes: " + string.Join(" | ", FindAll<TextBox>(main).Select(t => t.Text)));
+        else { fieldBox.Text = "Filled in"; Application.DoEvents(); }
+        fieldItem = canvas.Project.Elements[0].First(e => e.Id == fieldItem.Id);
+        Check(fieldItem.Text == "Filled in", "the fill-in form changes the field");
+        int beforeDup = canvas.Project.Elements[0].Count;
+        canvas.Selected = fieldItem; canvas.Focus();
+        typeof(MainForm).GetMethod("ProcessCmdKey", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(main, new object[] { new Message(), Keys.Control | Keys.D });
+        Check(canvas.Project.Elements[0].Count == beforeDup, "editing shortcuts do nothing in fill-in mode");
+        canvas.Project.FillIn = false; canvas.FillIn = false;   // leave fill-in mode without the confirmation
+        CallWith(main, "RefreshAll");
+
+        // F1: the manual opens at the topic for what you are doing
+        Manual.TestMode = true;
+        bool F1(Form f) { Manual.OpenedForTests = null; typeof(GlassForm).GetMethod("ProcessCmdKey", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(f, new object[] { new Message(), Keys.F1 }); return Manual.OpenedForTests != null; }
+        canvas.Selected = canvas.Project.Elements[0].First(e => e.Type == "text"); Application.DoEvents();
+        bool onText = F1(main) && Manual.OpenedForTests == "text";
+        canvas.Selected = null; Application.DoEvents();
+        bool onDesign = F1(main) && Manual.OpenedForTests == "design";
+        Check(onText && onDesign, "F1 opens the manual at the topic for the selected item (text) or the design");
+
+        // a run that only partly printed: the number moves on past the good cards, and the rest stay ready to print
+        if (PrinterSettings.InstalledPrinters.Cast<string>().Contains("Microsoft Print to PDF"))
+        {
+            PrintForm.PrintToFileForTests = Path.Combine(dir, "resume.pdf");
+            settings.ThisPc.Printer = "Microsoft Print to PDF";
+            PrintResultForm.AnswerForTests = sent => 3;   // "Some printed…", the last good card is card 3
+            using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                pf.Show(); Application.DoEvents();
+                FindAll<TextBox>(pf).First(t => t.MaxLength == 40).Text = "JTG001";
+                FindAll<NumericUpDown>(pf).First(n => n.Maximum == Numbering.MaxQuantity).Value = 5;
+                Application.DoEvents();
+                int historyBefore = PrintHistory.Load().Count;
+                Call(pf, "PrintCards"); Application.DoEvents();
+                var hist = PrintHistory.Load();
+                Check(!pf.IsDisposed && pf.Visible && settings.NextCardNumber == "JTG004" && FindAll<NumericUpDown>(pf).First(n => n.Maximum == Numbering.MaxQuantity).Value == 2
+                      && FindAll<Caption>(pf).Any(c => c.Text.StartsWith("3 of 5 cards printed")),
+                    $"after 3 of 5 cards printed, the dialog holds the 2 left, from JTG004 (next {settings.NextCardNumber})");
+                Check(F1(pf) && Manual.OpenedForTests == "resume", "F1 in the print dialog of a run being continued opens Stopping and continuing");
+                Check(hist.Count == historyBefore + 1 && hist[^1].Result == "3 of 5 printed correctly, 2 to print", "the print history says how much of the run printed: " + (hist.Count > 0 ? hist[^1].Result : ""));
+                pf.Close();
+            }
+            PrintResultForm.AnswerForTests = null;
+            PrintForm.PrintToFileForTests = null;
+            settings.ThisPc.Printer = "";
+        }
+        else Log.Add("SKIP resume: Microsoft Print to PDF is not installed");
+
         Call(main, "SaveNow");
         var saved = ProjectFile.Parse(File.ReadAllText(Storage.CurrentFile), out _);
         Check(saved.Elements[0].Any(e => e.Text == "Lift Tag"), "the saved design has the changes");
         main.Close();
-
+        foreach (var m in Msg.Shown) Log.Add("MESSAGE " + m.Replace('\n', ' '));
         Log.Add(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
         File.WriteAllLines(Path.Combine(dir, "interact.log"), Log);
         return failures == 0 ? 0 : 1;
@@ -854,6 +1120,20 @@ static class SelfTest
         return 0;
     }
 
+    /// <summary>Reads the barcode on a picture with ZXing, as a scanner would; null when none is found.</summary>
+    static string Scan(Bitmap picture)
+    {
+        var rect = new Rectangle(0, 0, picture.Width, picture.Height);
+        using var rgb = picture.Clone(rect, PixelFormat.Format24bppRgb);
+        var data = rgb.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+        var bytes = new byte[picture.Width * 3 * picture.Height];
+        for (int y = 0; y < picture.Height; y++) System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, bytes, y * picture.Width * 3, picture.Width * 3);
+        rgb.UnlockBits(data);
+        var reader = new ZXing.BarcodeReaderGeneric { AutoRotate = false, Options = { TryHarder = true, PossibleFormats = new List<ZXing.BarcodeFormat> {
+            ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.DATA_MATRIX, ZXing.BarcodeFormat.PDF_417, ZXing.BarcodeFormat.QR_CODE } } };
+        return reader.Decode(new ZXing.RGBLuminanceSource(bytes, picture.Width, picture.Height, ZXing.RGBLuminanceSource.BitmapFormat.BGR24))?.Text;
+    }
+    static T GetField<T>(object o, string name) => (T)o.GetType().GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(o);
     static void ClickControl(Control c) { var p = new Point(c.Width / 2, c.Height / 2); Mouse(c, 0x0201, p, 1); Mouse(c, 0x0202, p); }
     static float FindUnit(CardCanvas c) => (float)typeof(CardCanvas).GetProperty("UnitX", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(c);
     static void SwitchSideForTest(MainForm m, int side) { typeof(MainForm).GetMethod("SwitchSide", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(m, new object[] { side }); Application.DoEvents(); }

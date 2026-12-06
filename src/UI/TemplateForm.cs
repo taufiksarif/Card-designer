@@ -200,6 +200,8 @@ public class TemplateForm : GlassForm
     /// <summary>Waits for the pictures being drawn (tests).</summary>
     public void WaitForPictures() { try { drawing.Wait(10000); } catch { } }
 
+    public override string HelpTopic => "templates";
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape) { Close(); return true; }

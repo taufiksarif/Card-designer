@@ -369,6 +369,15 @@ public class GlassForm : Form, IMessageFilter
     /// <summary>True while the window draws off screen (for tests).</summary>
     public bool IsComposited => composited;
 
+    /// <summary>The user manual's topic for this window: F1 opens the manual there.</summary>
+    public virtual string HelpTopic => "start";
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.F1) { Manual.Open(this, HelpTopic); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     // Mouse presses and releases, double-clicks, wheel and key presses anywhere in this window.
     const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_LBUTTONDBLCLK = 0x0203,
               WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205, WM_MOUSEWHEEL = 0x020A;
@@ -547,6 +556,14 @@ public class GlassScroll : Panel
 
     /// <summary>Back to the top without painting on the spot (the window paints the change with everything else).</summary>
     public void ScrollToTop() { if (offset == 0 && inner.Top == 0) return; offset = 0; inner.Top = 0; Invalidate(true); }
+
+    /// <summary>Scrolls just enough to show a control inside the content.</summary>
+    public void ShowControl(Control c)
+    {
+        var r = inner.RectangleToClient(c.RectangleToScreen(c.ClientRectangle));   // in content coordinates
+        if (r.Top < offset) SetOffset(r.Top - Dpi.S(8));
+        else if (r.Bottom > offset + Height) SetOffset(r.Bottom - Height + Dpi.S(8));
+    }
 
     void SetOffset(int v)
     {
@@ -826,7 +843,11 @@ public class ColorWell : Control
     Color color = Color.White;
     bool hover;
     public event Action<Color> ColorPicked;
-    static int[] customColors = Array.Empty<int>();
+    /// <summary>Brand colours (#rrggbb): the custom colours of every colour picker, kept in the settings.</summary>
+    public static List<string> Brand = new();
+    public static event Action BrandChanged;
+    static int Bgr(Color c) => c.R | (c.G << 8) | (c.B << 16);
+    static Color FromBgr(int v) => Color.FromArgb(v & 255, (v >> 8) & 255, (v >> 16) & 255);
     public ColorWell()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
@@ -836,9 +857,12 @@ public class ColorWell : Control
     protected override void OnClick(EventArgs e)
     {
         base.OnClick(e);
-        using var dlg = new ColorDialog { Color = color, FullOpen = true, AnyColor = true, CustomColors = customColors };
+        if (e is MouseEventArgs me && me.Button != MouseButtons.Left) return;   // right-click is for other things
+        var custom = Brand.Select(h => Bgr(Model.Colors.Parse(h, Color.White))).Concat(Enumerable.Repeat(0xFFFFFF, 16)).Take(16).ToArray();
+        using var dlg = new ColorDialog { Color = color, FullOpen = true, AnyColor = true, CustomColors = custom };
         if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
-        customColors = dlg.CustomColors;
+        var brand = dlg.CustomColors.Where(v => (v & 0xFFFFFF) != 0xFFFFFF).Select(v => Model.Colors.Hex(FromBgr(v))).ToList();
+        if (!brand.SequenceEqual(Brand)) { Brand = brand; BrandChanged?.Invoke(); }   // custom colours added in the picker become brand colours
         Value = dlg.Color;
         ColorPicked?.Invoke(color);
     }

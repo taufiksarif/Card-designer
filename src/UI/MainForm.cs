@@ -58,7 +58,8 @@ public class MainForm : GlassForm
     // top bar
     TextBox projectName;
     Caption saveState;
-    FlatButton undoButton, redoButton, themeButton;
+    FlatButton undoButton, redoButton, themeButton, fillInButton, helpButton;
+    readonly List<Control> designOnly = new();   // put away in fill-in mode
     // left
     ComboBox presetBox, fitBox;
     NumericUpDown cardWidth, cardHeight;
@@ -95,6 +96,10 @@ public class MainForm : GlassForm
         // laid out in 100 % pixels: now scaled once for the screen (fonts are in points and already scale)
         foreach (Control c in Controls) Dpi.Scale(c);
         saveTimer.Tick += (s, e) => SaveInBackground();
+        // the library: fonts for every design, brand colours for every colour picker
+        Library.LoadFonts();
+        ColorWell.Brand = settings.BrandColors.ToList();
+        ColorWell.BrandChanged += () => { settings.BrandColors = ColorWell.Brand.ToList(); settings.Save(); };
         Action onTheme = () => { canvas.Invalidate(); RebuildProperties(true); };
         Theme.Changed += onTheme;
         FormClosed += (s, e) => { Theme.Changed -= onTheme; tips.Dispose(); lockTip.Dispose(); };
@@ -173,7 +178,9 @@ public class MainForm : GlassForm
         Btn("Open", "Open a project file (Ctrl+O)", (s, e) => OpenProject());
         Btn("New", "Start a new card design", (s, e) => NewProject());
         actions.Controls.Add(new Panel { Width = 8, Height = 10, BackColor = Color.Transparent });
-        Btn("About", "About Card Studio", (s, e) => AboutForm.ShowAbout(this), quiet: true);
+        helpButton = Btn("? Help", "The user manual (F1) and About Card Studio", (s, e) => ShowHelpMenu(), quiet: true);
+        fillInButton = Btn("✎ Fill-in", "Fill-in mode: staff fill in the marked fields; the rest of the design is locked", (s, e) => SetFillIn(!project.FillIn), quiet: false);
+        fillInButton.Toggle = true;
         themeButton = Btn("◐ Theme", "Light, dark, or the Sunrise and Sunset gradients", (s, e) => ShowThemeMenu(), quiet: true);
         redoButton = Btn("", "Redo (Ctrl+Y)", (s, e) => Redo(), icon: "↷", quiet: true);
         undoButton = Btn("", "Undo (Ctrl+Z)", (s, e) => Undo(), icon: "↶", quiet: true);
@@ -184,6 +191,7 @@ public class MainForm : GlassForm
     Control BuildLeftPanel()
     {
         var panel = new GlassCard { Dock = DockStyle.Left, Width = 250, Strong = true, Radius = 18, Padding = new Padding(0) };
+        designOnly.Add(panel);
         int x = 20, w = 204, y = 18;
         panel.Controls.Add(Eyebrow("YOUR PROJECT").At(x, y));
         panel.Controls.Add(new Caption("Card setup", Theme.Heading).At(x - 1, y + 13));
@@ -324,6 +332,7 @@ public class MainForm : GlassForm
             tips.SetToolTip(b, tip);
             b.Click += (s, e) => click();
             toolbar.Controls.Add(b);
+            designOnly.Add(b);
             ax += 63;
             return b;
         }
@@ -331,8 +340,9 @@ public class MainForm : GlassForm
         Add("Image", "▧", "Add a picture", () => AddImage());
         Add("QR", "▦", "Add a QR code", () => AddElement("qr"));
         Add("No.", "#", "Add the card number", () => AddElement("number"));
-        Add("Barcode", "▥", "Add a Code 128 barcode", () => AddElement("barcode"));
+        Add("Barcode", "▥", "Add a barcode: Code 128, Code 39, EAN-13, Data Matrix or PDF417", () => AddElement("barcode"));
         var shape = Add("Shape ▾", "◩", "Add a shape", () => { });
+        Add("Library", "▤", "Insert a logo or picture from the library; manage fonts and brand colours", () => OpenLibrary());
         var shapes = new ContextMenuStrip { ShowImageMargin = false, Font = Theme.UiFont };
         foreach (var (kind, glyph) in new[] { ("rect", "□"), ("roundRect", "▢"), ("ellipse", "○"), ("triangle", "△"), ("diamond", "◇"), ("pentagon", "⬠"), ("hexagon", "⬡"), ("star", "☆") })
             shapes.Items.Add($"{glyph}   {Card.ShapeName(kind)}", null, (s, e) => AddElement("shape", kind));
@@ -345,22 +355,25 @@ public class MainForm : GlassForm
         status.Controls.Add(dimensionLabel);
         var hint = new Caption("Click to select · drag to move (Shift: straight) · arrows nudge · Ctrl+D duplicate · Delete removes", Theme.Small, Caption.Kind.Muted);
         status.Controls.Add(hint);
-        var zoom = new Panel { Size = new Size(336, 36), BackColor = Color.Transparent };
+        var zoom = new Panel { Size = new Size(390, 36), BackColor = Color.Transparent };
         var safe = new FlatButton("Safe area") { Location = new Point(0, 4), Size = new Size(78, 28), Toggle = true, Quiet = false, Checked = settings.ShowSafeArea };
         tips.SetToolTip(safe, "Show the 3 mm safe area: keep important text inside it");
         safe.Click += (s, e) => { safe.Checked = !safe.Checked; safe.Invalidate(); canvas.ShowSafeArea = settings.ShowSafeArea = safe.Checked; canvas.Invalidate(); settings.Save(); };
-        var fit = new FlatButton("Fit") { Location = new Point(82, 4), Size = new Size(40, 28), Quiet = false };
+        var grid = new FlatButton("Grid") { Location = new Point(82, 4), Size = new Size(50, 28), Toggle = true, Quiet = false, Checked = settings.ShowGrid };
+        tips.SetToolTip(grid, "A millimetre grid on the card (5 mm, or 1 mm when zoomed in); items snap to it");
+        grid.Click += (s, e) => { grid.Checked = !grid.Checked; grid.Invalidate(); canvas.ShowGrid = settings.ShowGrid = grid.Checked; canvas.Invalidate(); settings.Save(); };
+        var fit = new FlatButton("Fit") { Location = new Point(136, 4), Size = new Size(40, 28), Quiet = false };
         tips.SetToolTip(fit, "Fit the card in the window (Ctrl + wheel zooms)");
         fit.Click += (s, e) => SetZoom((int)Math.Round(canvas.FitZoom() * 100));
-        var zOut = new FlatButton("−") { Location = new Point(126, 4), Size = new Size(28, 28), Quiet = false };
-        zoomBar = new GlassSlider { Location = new Point(156, 6), Size = new Size(110, 24), Minimum = 25, Maximum = 400, Value = 100, Step = 5 };
-        var zIn = new FlatButton("+") { Location = new Point(268, 4), Size = new Size(28, 28), Quiet = false };
-        zoomLabel = new Caption("100%", Theme.SmallBold).At(300, 10);
+        var zOut = new FlatButton("−") { Location = new Point(180, 4), Size = new Size(28, 28), Quiet = false };
+        zoomBar = new GlassSlider { Location = new Point(210, 6), Size = new Size(110, 24), Minimum = 25, Maximum = 400, Value = 100, Step = 5 };
+        var zIn = new FlatButton("+") { Location = new Point(322, 4), Size = new Size(28, 28), Quiet = false };
+        zoomLabel = new Caption("100%", Theme.SmallBold).At(354, 10);
         tips.SetToolTip(zoomBar, "Zoom (the card's size on screen only)");
         zOut.Click += (s, e) => SetZoom(zoomBar.Value - (zoomBar.Value > 150 ? 25 : 10));
         zIn.Click += (s, e) => SetZoom(zoomBar.Value + (zoomBar.Value >= 150 ? 25 : 10));
         zoomBar.ValueChanged += (s, e) => SetZoom(zoomBar.Value);
-        zoom.Controls.AddRange(new Control[] { safe, fit, zOut, zoomBar, zIn, zoomLabel });
+        zoom.Controls.AddRange(new Control[] { safe, grid, fit, zOut, zoomBar, zIn, zoomLabel });
         status.Controls.Add(zoom);
         status.Resize += (s, e) =>
         {
@@ -369,7 +382,9 @@ public class MainForm : GlassForm
             hint.Visible = hint.Right < zoom.Left - Dpi.S(8);
         };
 
-        canvas = new CardCanvas { Dock = DockStyle.Fill, ShowSafeArea = settings.ShowSafeArea };
+        canvas = new CardCanvas { Dock = DockStyle.Fill, ShowSafeArea = settings.ShowSafeArea, ShowGrid = settings.ShowGrid };
+        canvas.PictureRequested += async el => await ChooseFieldPhoto(el);
+        canvas.PointerMoved += mm => SetText(dimensionLabel, mm is { } p ? $"{p.X:0.0}, {p.Y:0.0} mm  ·  {(side == 0 ? "FRONT" : "BACK")}" : $"{project.Width:0.##} × {project.Height:0.##} mm  ·  {(side == 0 ? "FRONT" : "BACK")}");
         canvas.SelectionChanged += () => RebuildProperties();
         canvas.Edited += key => Edit(key == "nudge" ? "nudge:" + string.Join(",", canvas.Selection.Select(e => e.Id)) : key.StartsWith("crop:") ? key : null, () => { }, arrangeOnly: true);
         canvas.Moving += () => SyncArrange();
@@ -435,6 +450,25 @@ public class MainForm : GlassForm
         menu.Show(themeButton, new Point(0, themeButton.Height));
     }
 
+    void ShowHelpMenu()
+    {
+        var menu = new ContextMenuStrip { Font = Theme.UiFont, ShowImageMargin = false };
+        var manual = new ToolStripMenuItem("User manual") { ShortcutKeyDisplayString = "F1" };
+        manual.Click += (s, e) => Manual.Open(this, HelpTopic);
+        var about = new ToolStripMenuItem("About Card Studio");
+        about.Click += (s, e) => AboutForm.ShowAbout(this);
+        menu.Items.AddRange(new ToolStripItem[] { manual, about });
+        StyleMenu(menu);
+        menu.Closed += (s, e) => BeginInvoke(() => menu.Dispose());
+        menu.Show(helpButton, new Point(0, helpButton.Height));
+    }
+
+    /// <summary>F1: the manual at the topic for what you are doing (fill-in mode, or the selected item).</summary>
+    public override string HelpTopic => project?.FillIn == true ? "fillin" : canvas?.Selected?.Type switch
+    {
+        "text" => "text", "image" => "pictures", "qr" or "barcode" => "codes", "number" => "numbers", _ => "design",
+    };
+
     void SetTheme(Theme.Mode mode)
     {
         Theme.SetPreference(mode);
@@ -459,6 +493,20 @@ public class MainForm : GlassForm
         if (!keepName) SyncName();
         SyncHistoryButtons();
         ScheduleSave();
+    }
+
+    /// <summary>Changes a barcode's type and gives it that type's usual shape (square for Data Matrix, wide for the
+    /// others), keeping its centre, so the code isn't squeezed.</summary>
+    static void SetSymbology(Element el, string type)
+    {
+        bool wasSquare = Barcodes.Normal(el.Symbology) == "datamatrix";
+        el.Symbology = type;
+        double cx = el.X + el.W / 2, cy = el.Y + el.H / 2;
+        if (type == "datamatrix" && !wasSquare) { el.W = el.H = Math.Clamp(Math.Max(el.H, 90), 40, 200); }
+        else if (type == "pdf417" ) { el.W = Math.Max(el.W, 200); el.H = Math.Clamp(el.W * 0.35, 50, 140); }
+        else if (type != "datamatrix" && wasSquare) { el.W = 190; el.H = 56; }
+        el.X = Math.Clamp(cx - el.W / 2, 0, Math.Max(0, Card.W - el.W));
+        el.Y = Math.Clamp(cy - el.H / 2, 0, Math.Max(0, Card.H - el.H));
     }
 
     void ScheduleSave()
@@ -554,6 +602,7 @@ public class MainForm : GlassForm
     void RefreshAll()
     {
         canvas.Side = side;
+        SyncFillInButton();
         faces.Select(side);
         SyncName();
         SyncCardSetup();
@@ -707,14 +756,21 @@ public class MainForm : GlassForm
         catch { Msg.Error(this, "That file is not a picture Card Studio can read. Use a PNG, JPEG, BMP, GIF or TIFF file."); return null; }
     }
 
-    void AddImage()
+    void OpenLibrary()
     {
-        string path = null;
-        using (var dlg = new OpenFileDialog { Filter = PictureFilter, Title = "Add a picture" })
-        {
-            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-            path = dlg.FileName;
-        }
+        using var f = new LibraryForm(settings);
+        if (f.ShowDialog(this) == DialogResult.OK && f.ChosenPicture != null) AddImage(f.ChosenPicture);
+        RebuildProperties(true);   // fonts or brand colours may have changed
+    }
+
+    void AddImage(string path = null)
+    {
+        if (path == null)
+            using (var dlg = new OpenFileDialog { Filter = PictureFilter, Title = "Add a picture" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
         string url;
         try { url = Images.ImportFile(path); }
         catch { Msg.Error(this, "That file is not a picture Card Studio can read. Use a PNG, JPEG, BMP, GIF or TIFF file."); return; }
@@ -882,6 +938,7 @@ public class MainForm : GlassForm
         {
             Add("Frame the picture", "double-click", () => canvas.BeginCrop(items[0]), !items[0].Locked);
             Add("Replace picture…", "", () => ReplaceImage(items[0]));
+            Add("Add to library", "", () => AddToLibrary(items[0]));
         }
         if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
         Add("Cut", "Ctrl+X", () => CopySelected(cut: true), any && items.Any(e => !e.Locked));
@@ -953,8 +1010,9 @@ public class MainForm : GlassForm
         var items = Chosen;
         if (items.Count > 1) return ("many", "many|" + string.Join(",", items.Select(e => e.Id + e.Locked)) + "|" + Theme.Preference);
         var el = items.Count == 1 ? items[0] : null;
+        if (project.FillIn) return ("fill-in", "fill-in|" + string.Join(",", project.Elements.SelectMany(l => l).Where(e => e.Field).Select(e => e.Id)) + "|" + Theme.Preference);
         if (el == null) return ("empty", $"empty|{Theme.Preference}");
-        return (el, $"{el.Type}|{el.Locked}|{el.ShapeKind}|{el.Frame}|{el.Fill2 != null}|{Theme.Preference}");
+        return (el, $"{el.Type}|{el.Locked}|{el.ShapeKind}|{el.Frame}|{el.Fill2 != null}|{el.AutoFit}|{el.Grayscale}|{el.Field}|{el.Symbology}|{Theme.Preference}");
     }
 
     void RebuildPropertiesNow()
@@ -969,7 +1027,8 @@ public class MainForm : GlassForm
         SyncLayers();
         var b = new PropsBuilder(propsContent);
         var many = Chosen;
-        if (many.Count > 1) BuildForMany(b, many);
+        if (project.FillIn) BuildFillIn(b);
+        else if (many.Count > 1) BuildForMany(b, many);
         else if (el == null)
         {
             propsTitle.Text = "Properties";
@@ -992,6 +1051,15 @@ public class MainForm : GlassForm
         if (el.IsText || el.Type is "qr" or "barcode")
         {
             b.Section("CONTENT");
+            if (el.Type == "barcode")
+            {
+                var kind = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 180 };
+                kind.Items.AddRange(Barcodes.Types.Select(t => (object)t.Name).ToArray());
+                kind.SelectedIndex = Array.FindIndex(Barcodes.Types, t => t.Id == Barcodes.Normal(el.Symbology));
+                tips.SetToolTip(kind, "Code 128 and Code 39 for numbers and names, EAN-13 for product numbers, Data Matrix and PDF417 for more text");
+                kind.SelectedIndexChanged += (s, e) => Edit(null, () => SetSymbology(el, Barcodes.Types[kind.SelectedIndex].Id), rebuild: true);
+                b.Field("Type", kind);
+            }
             bool multi = el.IsText;
             textField = new TextBox { Text = el.Text.Replace("\n", "\r\n"), Multiline = multi, ScrollBars = multi ? ScrollBars.Vertical : ScrollBars.None, Height = multi ? 66 : 24, AcceptsReturn = multi, BorderStyle = BorderStyle.FixedSingle, Width = 256 };
             textField.TextChanged += (s, e) => { if (!syncing) Edit("text:" + el.Id, () =>
@@ -1004,7 +1072,7 @@ public class MainForm : GlassForm
             {
                 "number" => "Shows the card number. Set the first number when you print.",
                 "qr" => "Can include {{CardNo}}, the card number, and dates such as {{Year}}.",
-                "barcode" => "Code 128. Usually {{CardNo}}; letters, digits and symbols work.",
+                "barcode" => Barcodes.Hint(el.Symbology),
                 _ => "Placeholders: {{CardNo}}, {{Year}}, {{YY}}, {{Month}}, {{Day}}, {{Today}}.",
             });
         }
@@ -1012,11 +1080,21 @@ public class MainForm : GlassForm
         if (el.IsText)
         {
             b.Section("FONT");
+            // the built-in fonts, then the user's own (from the library or kept in this design), then "Add font…"
+            var choices = Card.FontChoices.ToList();
+            foreach (var fam in Library.FontFamilies.Concat(project.Fonts.Select(pf => pf.Family)).Distinct(StringComparer.OrdinalIgnoreCase))
+                choices.Add(fam + ", sans-serif");
+            if (!choices.Contains(el.Font)) choices.Add(el.Font);
             var font = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 180 };
-            foreach (var f in Card.FontChoices) font.Items.Add(Card.FirstFontName(f));
-            if (!Card.FontChoices.Contains(el.Font)) font.Items.Add(Card.FirstFontName(el.Font));
-            font.SelectedIndex = Math.Max(0, Card.FontChoices.Contains(el.Font) ? Array.IndexOf(Card.FontChoices, el.Font) : font.Items.Count - 1);
-            font.SelectedIndexChanged += (s, e) => { if (font.SelectedIndex < Card.FontChoices.Length) Edit(null, () => el.Font = Card.FontChoices[font.SelectedIndex]); };
+            foreach (var f in choices) font.Items.Add(Card.FirstFontName(f));
+            font.Items.Add("Add font…");
+            font.SelectedIndex = Math.Max(0, choices.IndexOf(el.Font));
+            font.SelectedIndexChanged += (s, e) =>
+            {
+                if (font.SelectedIndex == choices.Count) { AddFontFor(el); return; }
+                var css = choices[font.SelectedIndex];
+                Edit(null, () => { el.Font = css; KeepFontInDesign(Card.FirstFontName(css)); });
+            };
             var size = new NumBox { Minimum = 6, Maximum = 120, DecimalPlaces = 1, Increment = 1, Width = 64, Value = (decimal)Math.Clamp(el.Size, 6, 120), BorderStyle = BorderStyle.FixedSingle };
             size.ValueChanged += (s, e) => Edit("size:" + el.Id, () => el.Size = (double)size.Value);
             b.Row(("Font", font, 180), ("Size (px)", size, 64));
@@ -1050,6 +1128,10 @@ public class MainForm : GlassForm
             align.Select(Array.IndexOf(new[] { "left", "center", "right", "justify" }, el.Align));
             align.Picked += i => Edit(null, () => el.Align = new[] { "left", "center", "right", "justify" }[i]);
             b.Field("Alignment", align);
+            var shrink = new FlatButton(el.AutoFit ? "✓ Shrink to fit" : "Shrink to fit") { Toggle = true, Checked = el.AutoFit, Quiet = false, Size = new Size(140, 30) };
+            tips.SetToolTip(shrink, "Make the text smaller when it doesn't fit its box (long names from a spreadsheet). The size above is the largest it uses.");
+            shrink.Click += (s, e) => Edit(null, () => el.AutoFit = !el.AutoFit, rebuild: true);
+            b.Field("Long text", shrink);
             OutlineFields(b, el, "Outline");
         }
 
@@ -1091,6 +1173,22 @@ public class MainForm : GlassForm
             b.Field(null, replace);
             if (!Images.CanDecode(el.Src)) b.Note("This picture's format can't be shown. Replace it with a PNG or JPEG.");
             OutlineFields(b, el, "Border");
+            // photo tools
+            b.Section("PHOTO");
+            var bright = new NumBox { Minimum = -100, Maximum = 100, Increment = 5, Width = 80, Value = (decimal)Math.Clamp(el.Brightness, -100, 100), BorderStyle = BorderStyle.FixedSingle };
+            bright.ValueChanged += (s, e) => Edit("bright:" + el.Id, () => el.Brightness = (double)bright.Value);
+            var contrast = new NumBox { Minimum = -100, Maximum = 100, Increment = 5, Width = 80, Value = (decimal)Math.Clamp(el.Contrast, -100, 100), BorderStyle = BorderStyle.FixedSingle };
+            contrast.ValueChanged += (s, e) => Edit("contrast:" + el.Id, () => el.Contrast = (double)contrast.Value);
+            var gray = new FlatButton("B & W") { Toggle = true, Checked = el.Grayscale, Quiet = false, Size = new Size(80, 28) };
+            tips.SetToolTip(gray, "Black and white");
+            gray.Click += (s, e) => Edit(null, () => el.Grayscale = !el.Grayscale, rebuild: true);
+            b.Row(("Brightness", bright, 80), ("Contrast", contrast, 80), ("", gray, 80));
+            var face = new FlatButton("☺ Fit the face") { Quiet = false, Size = new Size(124, 30), Enabled = !el.Locked && FaceFit.Available };
+            tips.SetToolTip(face, FaceFit.Available ? "Find the face and frame it like an ID photo" : "Face detection is not available on this computer");
+            face.Click += async (s, e) => await FitFace(el, quiet: false);
+            var toLibrary = new FlatButton("Add to library") { Quiet = false, Size = new Size(124, 30) };
+            toLibrary.Click += (s, e) => AddToLibrary(el);
+            b.Row(("", face, 124), ("", toLibrary, 124));
         }
 
         if (el.Type == "shape")
@@ -1154,6 +1252,14 @@ public class MainForm : GlassForm
             alignCard.Controls.Add(ab);
         }
         b.Field("Align to card", alignCard);
+        // fill-in mode: which items staff may fill in (the card number fills itself in when printing)
+        if (el.Type != "number")
+        {
+            var field = new FlatButton(el.Field ? "✓ Fill-in field" : "Fill-in field") { Toggle = true, Checked = el.Field, Quiet = false, Size = new Size(140, 30) };
+            tips.SetToolTip(field, "In fill-in mode, staff can change this item's " + (el.Type == "image" ? "picture" : "text") + " and nothing else on the card");
+            field.Click += (s, e) => Edit(null, () => el.Field = !el.Field, rebuild: true);
+            b.Field("Fill-in mode", field);
+        }
         b.Gap(12);
     }
 
@@ -1225,6 +1331,142 @@ public class MainForm : GlassForm
                 if (across) { e.X = at; at += e.W + gap; } else { e.Y = at; at += e.H + gap; }
             }
         }, arrangeOnly: true);
+    }
+
+    // ── Fill-in mode ──
+    // A finished template is locked for staff: they fill in the marked fields (names, numbers, photos) in a simple
+    // form or on the card, and nothing else can move or change by accident.
+
+    /// <summary>Switches fill-in mode on or off (off asks first: it unlocks the whole design).</summary>
+    void SetFillIn(bool on)
+    {
+        if (on == project.FillIn) return;
+        if (on && !project.Elements.SelectMany(l => l).Any(e => e.Field))
+        {
+            Msg.Info(this, "First mark the items staff may fill in: select an item and choose Fill-in field in Properties (for example the name, the department and the photo).");
+            SyncFillInButton();
+            return;
+        }
+        if (!on && !Msg.Confirm(this, "Edit the whole design?\n\nFill-in mode keeps the layout locked so only the marked fields change. Turn it off to move, add or delete items.", "Edit the design"))
+        {
+            SyncFillInButton();
+            return;
+        }
+        canvas.Selected = null;
+        Edit("fill-in", () => project.FillIn = on, rebuild: true);
+    }
+
+    void SyncFillInButton()
+    {
+        fillInButton.Checked = project.FillIn;
+        fillInButton.Text = project.FillIn ? "✎ Fill-in on" : "✎ Fill-in";
+        fillInButton.Invalidate();
+        canvas.FillIn = project.FillIn;
+        // the parts that change the design are put away while staff fill in
+        foreach (var c in designOnly) c.Enabled = !project.FillIn;
+    }
+
+    /// <summary>The fill-in form: every marked field on both sides, with its content.</summary>
+    void BuildFillIn(PropsBuilder b)
+    {
+        propsTitle.Text = "Fill in the card";
+        b.Help("Fill in the fields below, or double-click one on the card. Then choose Print cards. The rest of the design is locked (✎ Fill-in in the top bar unlocks it).");
+        for (int s = 0; s < 2; s++)
+        {
+            var fields = project.Elements[s].Where(e => e.Field).ToList();
+            if (fields.Count == 0) continue;
+            b.Section(s == 0 ? "FRONT" : "BACK");
+            foreach (var el in fields)
+            {
+                var label = el.Name is { Length: > 0 } n && n != el.Text ? n : el.Type == "image" ? "Photo" : "Text";
+                if (el.Type == "image")
+                {
+                    var choose = new FlatButton("Choose photo…") { Primary = true, Size = new Size(124, 30) };
+                    choose.Click += async (s2, e2) => await ChooseFieldPhoto(el);
+                    var face = new FlatButton("☺ Fit the face") { Quiet = false, Size = new Size(124, 30), Enabled = FaceFit.Available };
+                    face.Click += async (s2, e2) => await FitFace(el, quiet: false);
+                    b.Row((label, choose, 124), ("", face, 124));
+                    var position = new FlatButton("Position…") { Quiet = false, Size = new Size(124, 28) };
+                    position.Click += (s2, e2) => { if (side != s) SwitchSide(s); canvas.BeginCrop(el); };
+                    b.Field(null, position);
+                }
+                else
+                {
+                    bool multi = el.IsText;
+                    var box = new TextBox { Text = el.Text.Replace("\n", "\r\n"), Multiline = multi, AcceptsReturn = multi, Height = multi ? 48 : 24, Width = 256, BorderStyle = BorderStyle.FixedSingle };
+                    box.TextChanged += (s2, e2) => { if (!syncing) Edit("text:" + el.Id, () => el.Text = box.Text.Replace("\r\n", "\n")); };
+                    box.Enter += (s2, e2) => { if (side != s) SwitchSide(s); };
+                    b.Field(label, box);
+                    if (el.Type == canvas.Selected?.Type && el == canvas.Selected) textField = box;
+                }
+            }
+        }
+        b.Gap(12);
+    }
+
+    /// <summary>A photo for a fill-in field, framed on the face when one is found.</summary>
+    async Task ChooseFieldPhoto(Element el)
+    {
+        var url = PickPicture("Choose the photo");
+        if (url == null) return;
+        Edit(null, () => { el.Src = url; el.CropZoom = 1; el.CropX = el.CropY = 0; }, rebuild: true);
+        await FitFace(el, quiet: true);   // an ID photo: frame the face straight away
+    }
+
+    /// <summary>"Fit the face": finds the face in a picture and frames it like an ID photo.</summary>
+    async Task<bool> FitFace(Element el, bool quiet)
+    {
+        if (!FaceFit.Available || el.Src == null) return false;
+        UseWaitCursor = true;
+        try
+        {
+            var src = el.Src;
+            var face = await FaceFit.FindFace(src);
+            var img = Images.ForScreen(src);
+            if (face == null || img == null)
+            {
+                if (!quiet) Msg.Info(this, "No face was found in this picture. Use Position… to frame it by hand.");
+                return false;
+            }
+            Edit(null, () => FaceFit.Apply(el, project, face.Value, img.Width, img.Height), rebuild: true);
+            return true;
+        }
+        catch (Exception ex) { if (!quiet) Msg.Error(this, "The face could not be found: " + ex.Message); return false; }
+        finally { UseWaitCursor = false; }
+    }
+
+    void AddToLibrary(Element el)
+    {
+        if (el?.Src == null) return;
+        try
+        {
+            Library.AddPicture(el.Src, el.DisplayName);
+            Msg.Info(this, $"“{el.DisplayName}” is in the library now: Add → Library inserts it in any design.");
+        }
+        catch (Exception ex) { Msg.Error(this, "The picture could not be added: " + ex.Message); }
+    }
+
+    /// <summary>Keeps a copy of a user font inside the design (once), so the design prints the same anywhere.</summary>
+    void KeepFontInDesign(string family)
+    {
+        if (Card.FontChoices.Any(c => Card.FirstFontName(c).Equals(family, StringComparison.OrdinalIgnoreCase))) return;
+        if (project.Fonts.Any(pf => pf.Family.Equals(family, StringComparison.OrdinalIgnoreCase))) return;
+        var bytes = Library.FontBytes(family);
+        if (bytes != null) project.Fonts.Add(new EmbeddedFont(family, Convert.ToBase64String(bytes)));
+    }
+
+    /// <summary>"Add font…": a .ttf / .otf file joins the library and is used for this text right away.</summary>
+    void AddFontFor(Element el)
+    {
+        using var dlg = new OpenFileDialog { Filter = "Fonts|*.ttf;*.otf", Title = "Add a font" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) { RebuildProperties(true); return; }
+        try
+        {
+            var family = Library.AddFont(dlg.FileName);
+            Edit(null, () => { el.Font = family + ", sans-serif"; KeepFontInDesign(family); }, rebuild: true);
+            RebuildProperties(true);
+        }
+        catch (Exception ex) { Msg.Error(this, "That font can't be used: " + ex.Message); RebuildProperties(true); }
     }
 
     /// <summary>Colour and width of an outline (text, shape) or border (picture frame); width 0 means none.</summary>
@@ -1325,6 +1567,9 @@ public class MainForm : GlassForm
             case Keys.Alt | Keys.D1: SwitchSide(0); return true;
             case Keys.Alt | Keys.D2: SwitchSide(1); return true;
         }
+        // fill-in mode: the shortcuts that change the design itself do nothing
+        if (!typing && project.FillIn && keyData is (Keys.Control | Keys.D) or (Keys.Control | Keys.X) or (Keys.Control | Keys.V) or (Keys.Control | Keys.OemCloseBrackets) or (Keys.Control | Keys.OemOpenBrackets)
+            or (Keys.Control | Keys.Shift | Keys.OemCloseBrackets) or (Keys.Control | Keys.Shift | Keys.OemOpenBrackets)) return true;
         if (!typing)
         {
             switch (keyData)
@@ -1462,6 +1707,7 @@ sealed class LayerList : ListBox
         DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Dpi.S(32); BorderStyle = BorderStyle.None; IntegralHeight = false;
         SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
     }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         var g = e.Graphics;
@@ -1474,9 +1720,9 @@ sealed class LayerList : ListBox
         if (sel) Theme.PaintFill(g, new RectangleF(bounds.X + 2, bounds.Y + 2, bounds.Width - 4, bounds.Height - 4), Dpi.S(10f), alpha: Theme.Dark ? 200 : 235);
         string glyph = el.Type switch { "text" => "T", "image" => "▧", "qr" => "▦", "barcode" => "▥", "number" => "#", _ => "◩" };
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
-        TextRenderer.DrawText(g, glyph, Theme.Glyph9, new Rectangle(bounds.X + Dpi.S(10), bounds.Y, Dpi.S(20), bounds.Height), sel ? Theme.OnAccent : Theme.Accent, flags);
+        TextRenderer.DrawText(g, glyph, Theme.Glyph9, new Rectangle(bounds.X + Dpi.S(10), bounds.Y, Dpi.S(20), bounds.Height), sel ? Theme.OnAccent : Enabled ? Theme.Accent : Theme.Muted, flags);
         var name = el.DisplayName.Replace("\n", " ");
-        TextRenderer.DrawText(g, name, Theme.UiFont, new Rectangle(bounds.X + Dpi.S(32), bounds.Y, bounds.Width - Dpi.S(64), bounds.Height), sel ? Theme.OnAccent : Theme.Text, flags);
+        TextRenderer.DrawText(g, name, Theme.UiFont, new Rectangle(bounds.X + Dpi.S(32), bounds.Y, bounds.Width - Dpi.S(64), bounds.Height), sel ? Theme.OnAccent : Enabled ? Theme.Text : Theme.Muted, flags);
         TextRenderer.DrawText(g, el.Locked ? "🔒" : "🔓", Theme.Emoji8, new Rectangle(bounds.Right - Dpi.S(30), bounds.Y, Dpi.S(24), bounds.Height), sel ? Theme.OnAccent : el.Locked ? Theme.Text : Theme.Muted, flags);
     }
     protected override void OnMouseDown(MouseEventArgs e)
@@ -1541,9 +1787,17 @@ sealed class PrintShortcut : Control
 /// <summary>Message boxes with the app's title.</summary>
 static class Msg
 {
-    public static void Info(IWin32Window owner, string text) => MessageBox.Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Information);
-    public static void Error(IWin32Window owner, string text) => MessageBox.Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    /// <summary>Tests: messages are recorded instead of shown, and questions answer yes (nothing waits for a click).</summary>
+    public static bool Silent;
+    public static readonly List<string> Shown = new();
+    static DialogResult Show(IWin32Window owner, string text, string title, MessageBoxButtons buttons, MessageBoxIcon icon, DialogResult silentAnswer)
+    {
+        if (Silent) { lock (Shown) Shown.Add(text); return silentAnswer; }
+        return MessageBox.Show(owner, text, title, buttons, icon);
+    }
+    public static void Info(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Information, DialogResult.OK);
+    public static void Error(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Warning, DialogResult.OK);
     public static bool Confirm(IWin32Window owner, string text, string title = "Card Studio") =>
-        MessageBox.Show(owner, text, title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
-    public static DialogResult YesNo(IWin32Window owner, string text) => MessageBox.Show(owner, text, "Card Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        Show(owner, text, title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, DialogResult.OK) == DialogResult.OK;
+    public static DialogResult YesNo(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question, DialogResult.Yes);
 }

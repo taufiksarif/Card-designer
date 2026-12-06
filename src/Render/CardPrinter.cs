@@ -22,7 +22,24 @@ public class UserError : Exception { public UserError(string message) : base(mes
 /// </summary>
 public static class CardPrinter
 {
-    public enum Result { Printed, Cancelled }
+    public enum Result { Printed, Cancelled, Stopped }
+
+    /// <summary>
+    /// Follows and controls a run while it prints: how far it got, and "stop after this card". A stop always ends
+    /// after the last side of a card, so fronts and backs stay paired, and ends the job normally: what was already
+    /// sent still prints.
+    /// </summary>
+    public sealed class RunControl
+    {
+        public int PagesPerCard = 1;
+        public Func<int, string> Label;          // card index → its card number, or "" (for the progress window)
+        public volatile bool StopRequested;
+        volatile int pagesSent;
+        public int PagesSent => pagesSent;
+        public int CardsSent => pagesSent / Math.Max(1, PagesPerCard);
+        public event Action<int> PageSent;       // tests: a page went to the printer (its index)
+        internal void Sent(int pages) { pagesSent = pages; PageSent?.Invoke(pages - 1); }
+    }
 
     /// <summary>Where and how to print.</summary>
     public sealed class Target
@@ -43,8 +60,9 @@ public static class CardPrinter
     /// <param name="page">Draws page i (0-based) at a resolution in dots per inch. The printer disposes each picture.</param>
     /// <param name="saturation">Ask the driver to colour-match with its saturation ("business graphics") table,
     /// which keeps flat colours strong; card printer drivers default to the paler photographic table.</param>
-    public static Result Print(IWin32Window owner, int count, Func<int, int, Bitmap> page, string title, bool saturation, Target target)
+    public static Result Print(IWin32Window owner, int count, Func<int, int, Bitmap> page, string title, bool saturation, Target target, RunControl run = null)
     {
+        run ??= new RunControl();
         if (count <= 0) throw new UserError("Nothing to print.");
         using var document = new PrintDocument { DocumentName = title, OriginAtMargins = false };
         bool direct = !string.IsNullOrWhiteSpace(target.Printer);
@@ -55,7 +73,6 @@ public static class CardPrinter
                 throw new UserError($"The printer \"{target.Printer}\" is not installed on this computer.\n\nChoose the card printer again in Print cards → Printer.");
             ApplyPreferences(document, target.Printer, target.Preferences);
             if (target.ToFile != null) { document.PrinterSettings.PrintToFile = true; document.PrinterSettings.PrintFileName = target.ToFile; }
-            document.PrintController = new StandardPrintController();   // no "printing page 1" window
         }
         else
         {
@@ -65,6 +82,7 @@ public static class CardPrinter
             };
             if (dialog.ShowDialog(owner) != DialogResult.OK) return Result.Cancelled;
         }
+        document.PrintController = new StandardPrintController();   // no "printing page 1" window: Card Studio shows its own
         // Always one copy: the pages are already one per card side, in order. Copies set in the driver's preferences or
         // the dialog would repeat each side (front, front, back, back), pairing fronts with fronts on a two-sided printer.
         document.PrinterSettings.Copies = 1;
@@ -107,11 +125,28 @@ public static class CardPrinter
             int dpi = Math.Clamp((int)Math.Round(Math.Max(e.Graphics.DpiX, e.Graphics.DpiY)), 150, 1200);
             using (var picture = Take(next, dpi)) DrawPage(e, picture, target.OffsetX, target.OffsetY);
             next++;
-            e.HasMorePages = next < count;   // one page per card side: every driver honours that, not all honour Copies
+            run.Sent(next);
+            bool stop = run.StopRequested && next % Math.Max(1, run.PagesPerCard) == 0;   // only between cards
+            e.HasMorePages = next < count && !stop;   // one page per card side: every driver honours that, not all honour Copies
         };
-        try { document.Print(); }
-        finally { Discard(); }   // a cancelled or failed job leaves no drawing running
-        return Result.Printed;
+
+        // The job runs on its own thread, so the progress window (with "Stop after this card") stays responsive.
+        // Short jobs finish before the window would show, so it only appears for runs that take a while.
+        Exception failure = null;
+        var job = new Thread(() =>
+        {
+            try { document.Print(); }
+            catch (Exception ex) { failure = ex; }
+            finally { Discard(); }   // a cancelled or failed job leaves no drawing running
+        }) { IsBackground = true, Name = "Card Studio printing" };
+        job.SetApartmentState(ApartmentState.STA);
+        job.Start();
+        if (!job.Join(400))
+            using (var window = new UI.PrintProgressForm(run, count, title, direct ? target.Printer : document.PrinterSettings.PrinterName, () => job.IsAlive))
+                window.ShowDialog(owner);
+        job.Join();
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        return next < count ? Result.Stopped : Result.Printed;
     }
 
     /// <summary>

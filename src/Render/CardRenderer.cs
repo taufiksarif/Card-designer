@@ -102,7 +102,7 @@ public static class CardRenderer
                     using var frame = FramePath(el, r, px);
                     var st = g.Save();
                     g.SetClip(frame, CombineMode.Intersect);
-                    if (img != null) DrawFitted(g, img, r, el.Fit, el.Opacity, el.CropZoom, el.CropX, el.CropY);
+                    if (img != null) DrawFitted(g, img, r, el.Fit, el.Opacity, el.CropZoom, el.CropX, el.CropY, el.Brightness, el.Contrast, el.Grayscale);
                     else if (editor) Placeholder(g, r, "Picture can't be shown");
                     g.Restore(st);
                     using var outline = Outline(el, px, alpha);
@@ -126,7 +126,7 @@ public static class CardRenderer
                 break;
             case "barcode":
                 g.SetClip(r, CombineMode.Intersect);
-                if (!DrawBarcode(g, value, r, alpha, !editor) && editor) Placeholder(g, r, "Barcode: letters, digits or symbols (max 80)");
+                if (!DrawBarcode(g, el.Symbology, value, r, alpha, !editor) && editor) Placeholder(g, r, Barcodes.Problem(el.Symbology));
                 break;
         }
     }
@@ -175,7 +175,7 @@ public static class CardRenderer
         g.DrawString(text, f, t, r, sf);
     }
 
-    public static void DrawFitted(Graphics g, Image img, RectangleF box, string fit, double opacity, double zoom = 1, double cropX = 0, double cropY = 0)
+    public static void DrawFitted(Graphics g, Image img, RectangleF box, string fit, double opacity, double zoom = 1, double cropX = 0, double cropY = 0, double brightness = 0, double contrast = 0, bool grayscale = false)
     {
         float scale = fit == "contain" ? Math.Min(box.Width / img.Width, box.Height / img.Height) : Math.Max(box.Width / img.Width, box.Height / img.Height);
         float dw = img.Width * scale, dh = img.Height * scale;
@@ -186,7 +186,8 @@ public static class CardRenderer
         g.SetClip(box, CombineMode.Intersect);
         using var attrs = new ImageAttributes();
         attrs.SetWrapMode(WrapMode.TileFlipXY);   // no pale fringe at the edges
-        if (opacity < 1) attrs.SetColorMatrix(new ColorMatrix { Matrix33 = (float)Math.Max(0, opacity) });
+        var adjust = Adjustments(opacity, brightness, contrast, grayscale);
+        if (adjust != null) attrs.SetColorMatrix(adjust);
         var pts = new[] { dest.Location, new PointF(dest.Right, dest.Top), new PointF(dest.Left, dest.Bottom) };
         // How many device pixels the picture covers; when it is shrunk, draw a copy made once at that size.
         float[] m; using (var t = g.Transform) m = t.Elements;
@@ -202,7 +203,7 @@ public static class CardRenderer
             g.InterpolationMode = straight ? InterpolationMode.NearestNeighbor : InterpolationMode.Bilinear;
             g.PixelOffsetMode = straight ? PixelOffsetMode.Half : PixelOffsetMode.HighQuality;
         }
-        if (straight && opacity >= 1 && (draw != img || pw == img.Width && ph == img.Height))
+        if (straight && opacity >= 1 && adjust == null && (draw != img || pw == img.Width && ph == img.Height))
         {
             // 1:1 and straight: the plain call lets GDI+ copy the pixels (the edge-fringe setting isn't needed at 1:1
             // and would force the slow path)
@@ -306,8 +307,48 @@ public static class CardRenderer
         return lines;
     }
 
+    /// <summary>The colour matrix for a picture's opacity, brightness, contrast and black-and-white (null: none).</summary>
+    static ColorMatrix Adjustments(double opacity, double brightness, double contrast, bool grayscale)
+    {
+        if (opacity >= 1 && brightness == 0 && contrast == 0 && !grayscale) return null;
+        float c = (float)(1 + Math.Clamp(contrast, -100, 100) / 100.0), b = (float)(Math.Clamp(brightness, -100, 100) / 200.0);
+        float t = 0.5f - 0.5f * c + b;   // contrast around mid-grey, then brightness
+        // GDI+ multiplies a row of (R, G, B, A, 1) by the matrix: rows are inputs, columns outputs
+        float[][] m;
+        if (grayscale)
+        {
+            float r = 0.299f * c, gr = 0.587f * c, bl = 0.114f * c;
+            m = new[] { new[] { r, r, r, 0, 0 }, new[] { gr, gr, gr, 0, 0 }, new[] { bl, bl, bl, 0, 0 }, new[] { 0f, 0, 0, 1, 0 }, new[] { t, t, t, 0, 1 } };
+        }
+        else m = new[] { new[] { c, 0, 0, 0, 0 }, new[] { 0, c, 0, 0, 0 }, new[] { 0, 0, c, 0, 0 }, new[] { 0f, 0, 0, 1, 0 }, new[] { t, t, t, 0, 1 } };
+        m[3][3] = (float)Math.Clamp(opacity, 0, 1);
+        return new ColorMatrix(m);
+    }
+
+    /// <summary>The largest font size up to the item's own at which its text fits the box (in 0.25 px steps).</summary>
+    static float FitSize(Graphics g, Element el, string value, RectangleF r, float fontPx)
+    {
+        bool Fits(float px)
+        {
+            var font = Fonts.Get(el.Font, el.DrawWeight, el.Italic, px, out _);
+            var lines = Wrap(g, value, font, r.Width);
+            if (lines.Count * px * 1.2f > r.Height + 0.5f) return false;
+            return lines.All(l => Measure(g, l.Text.TrimEnd(), font) <= r.Width + 0.5f);
+        }
+        if (string.IsNullOrEmpty(value) || Fits(fontPx)) return fontPx;
+        float lo = Math.Max(1, fontPx * 0.1f), hi = fontPx;
+        for (int i = 0; i < 9; i++)
+        {
+            float mid = (float)Math.Round((lo + hi) / 2 * 4) / 4;
+            if (mid <= lo || mid >= hi) break;
+            if (Fits(mid)) lo = mid; else hi = mid;
+        }
+        return lo;
+    }
+
     static void DrawText(Graphics g, Element el, string value, RectangleF r, float fontPx, int alpha)
     {
+        if (el.AutoFit) fontPx = FitSize(g, el, value, r, fontPx);   // shrink until the text fits its box
         var font = Fonts.Get(el.Font, el.DrawWeight, el.Italic, fontPx, out bool slant);
         var (ascent, descent) = Fonts.Metrics(font);
         float lineHeight = fontPx * 1.2f, thickness = Math.Max(fontPx / 14f, 0.6f);
@@ -404,20 +445,22 @@ public static class CardRenderer
         return true;
     }
 
-    public static bool CanEncodeBarcode(string value) => Code128.Widths(value) != null;
+    public static bool CanEncodeBarcode(string type, string value) => Barcodes.CanEncode(type, value);
 
-    static bool DrawBarcode(Graphics g, string value, RectangleF r, int alpha, bool snap)
+    static bool DrawBarcode(Graphics g, string type, string value, RectangleF r, int alpha, bool snap)
     {
-        var widths = Code128.Widths(value);
-        if (widths == null) return false;
-        int modules = widths.Sum() + 2 * Code128.QuietZone;
-        float unit = r.Width / modules, cursor = r.X + Code128.QuietZone * unit;
+        var code = Barcodes.Encode(type, value);
+        if (code == null) return false;
+        if (code.Matrix != null) { DrawMatrix(g, code.Matrix, code.RowAspect, r, alpha, snap); return true; }
+        var widths = code.Widths;
+        int quiet = code.Quiet, modules = widths.Sum() + 2 * quiet;
+        float unit = r.Width / modules, cursor = r.X + quiet * unit;
         var grid = snap ? PixelGrid(g) : null;
         if (grid != null && unit >= 1)
         {
             // whole dots per module, centred in the box (the quiet zones take what is left)
             unit = (float)Math.Floor(unit);
-            cursor = SnapTo(r.X + (r.Width - (modules - 2 * Code128.QuietZone) * unit) / 2, grid.Value.X);
+            cursor = SnapTo(r.X + (r.Width - (modules - 2 * quiet) * unit) / 2, grid.Value.X);
         }
         using var white = new SolidBrush(Color.FromArgb(alpha, Color.White));
         using var black = new SolidBrush(Color.FromArgb(alpha, Color.Black));
@@ -434,6 +477,41 @@ public static class CardRenderer
         g.SmoothingMode = mode;
         g.PixelOffsetMode = offset;
         return true;
+    }
+
+    /// <summary>A 2D barcode (Data Matrix, PDF417) on white, as large as fits with a small margin, each module whole
+    /// printer dots when printing. Rows are <paramref name="rowAspect"/> modules tall.</summary>
+    static void DrawMatrix(Graphics g, bool[,] m, float rowAspect, RectangleF r, int alpha, bool snap)
+    {
+        int rows = m.GetLength(0), cols = m.GetLength(1);
+        float pad = Math.Min(r.Width, r.Height) * 0.06f;
+        float cell = Math.Min((r.Width - 2 * pad) / cols, (r.Height - 2 * pad) / (rows * rowAspect));
+        if (cell <= 0) return;
+        var grid = snap ? PixelGrid(g) : null;
+        if (grid != null && cell >= 1) cell = (float)Math.Floor(cell);
+        float rowH = cell * rowAspect;
+        if (grid != null && rowH >= 1) rowH = (float)Math.Round(rowH);
+        float w = cell * cols, h = rowH * rows;
+        float left = r.X + (r.Width - w) / 2, top = r.Y + (r.Height - h) / 2;
+        if (grid != null) { left = SnapTo(left, grid.Value.X); top = SnapTo(top, grid.Value.Y); }
+        using var white = new SolidBrush(Color.FromArgb(alpha, Color.White));
+        using var black = new SolidBrush(Color.FromArgb(alpha, Color.Black));
+        var mode = g.SmoothingMode;
+        var offset = g.PixelOffsetMode;
+        g.SmoothingMode = SmoothingMode.None;
+        if (grid != null) g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.FillRectangle(white, r);
+        for (int row = 0; row < rows; row++)
+            for (int c = 0; c < cols; c++)
+            {
+                if (!m[row, c]) continue;
+                int run = 1;
+                while (c + run < cols && m[row, c + run]) run++;
+                g.FillRectangle(black, left + c * cell, top + row * rowH, cell * run, rowH);
+                c += run - 1;
+            }
+        g.SmoothingMode = mode;
+        g.PixelOffsetMode = offset;
     }
 
     // ── Pictures for printing ──

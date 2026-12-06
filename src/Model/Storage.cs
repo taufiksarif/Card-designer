@@ -85,7 +85,8 @@ public sealed class Settings
     public string PrintColor = "vivid";   // vivid, extra, standard
     public string TemplateFolder;
     public int Zoom = 100;
-    public bool ShowSafeArea = true;
+    public bool ShowSafeArea = true, ShowGrid;
+    public List<string> BrandColors = new();   // #rrggbb, shown as the custom colours of every colour picker
 
     /// <summary>
     /// The card printer of one computer, as in TeamWork: chosen once, then cards print straight to it without the
@@ -122,6 +123,8 @@ public sealed class Settings
             if (o["templateFolder"] is JsonValue t && t.TryGetValue(out string folder)) s.TemplateFolder = folder;
             if (o["zoom"] is JsonValue z && z.TryGetValue(out int zoom)) s.Zoom = Math.Clamp(zoom, 25, 400);
             if (o["showSafeArea"] is JsonValue sa && sa.TryGetValue(out bool showSafe)) s.ShowSafeArea = showSafe;
+            if (o["showGrid"] is JsonValue sg && sg.TryGetValue(out bool showGrid)) s.ShowGrid = showGrid;
+            if (o["brandColors"] is JsonArray bc) s.BrandColors = bc.Select(n => n is JsonValue v && v.TryGetValue(out string c) && Colors.IsColor(c) ? c : null).Where(c => c != null).Take(16).ToList();
             if (o["printers"] is JsonObject printers)
                 foreach (var (pc, node) in printers)
                 {
@@ -145,7 +148,7 @@ public sealed class Settings
             var o = new JsonObject
             {
                 ["theme"] = Theme, ["nextCardNumber"] = NextCardNumber, ["printBothSides"] = PrintBothSides,
-                ["printColor"] = PrintColor, ["templateFolder"] = TemplateFolder, ["zoom"] = Zoom, ["showSafeArea"] = ShowSafeArea,
+                ["printColor"] = PrintColor, ["templateFolder"] = TemplateFolder, ["zoom"] = Zoom, ["showSafeArea"] = ShowSafeArea, ["showGrid"] = ShowGrid, ["brandColors"] = new JsonArray(BrandColors.Select(c => (JsonNode)c).ToArray()),
             };
             var printers = new JsonObject();
             foreach (var (pc, p) in Printers)

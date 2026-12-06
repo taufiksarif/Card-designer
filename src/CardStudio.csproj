@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- the Windows 10 SDK target gives access to Windows' own offline face detection (Fit the face) -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWindowsForms>true</UseWindowsForms>
@@ -14,7 +16,7 @@
     <Product>Card Studio</Product>
     <AssemblyTitle>Card Studio</AssemblyTitle>
     <Description>Card Studio - design ID cards and print them one at a time or as a numbered run</Description>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -28,6 +30,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\CardStudio.ico" LogicalName="CardStudio.ico" Condition="Exists('Assets\CardStudio.ico')" />
+    <EmbeddedResource Include="Help\Manual.html" LogicalName="Manual.html" />
     <EmbeddedResource Include="..\fonts\*.ttf" LogicalName="fonts.%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\templates\jumper-tag-front.png" LogicalName="templates.jumper-tag-front.png" />
     <EmbeddedResource Include="..\templates\jumper-tag-back.png" LogicalName="templates.jumper-tag-back.png" />
@@ -35,6 +38,7 @@
 
   <ItemGroup>
     <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
   </ItemGroup>
 
 </Project>

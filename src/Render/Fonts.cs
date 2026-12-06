@@ -57,6 +57,41 @@ public static class Fonts
         loaded = true;
     }
 
+    static readonly Dictionary<string, string> RegisteredFiles = new();   // file hash → family name
+
+    /// <summary>
+    /// Adds a font file the user chose (kept inside designs), so items can use it like DM Sans: for drawing and for
+    /// typing on the card. Returns its family name. A file added twice is only registered once.
+    /// </summary>
+    public static string Register(byte[] bytes)
+    {
+        Load();
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        lock (Gate)
+        {
+            if (RegisteredFiles.TryGetValue(hash, out var known)) return known;
+            var mem = Marshal.AllocCoTaskMem(bytes.Length);   // kept for the life of the app, as GDI+ requires
+            Marshal.Copy(bytes, 0, mem, bytes.Length);
+            var pfc = new PrivateFontCollection();
+            pfc.AddMemoryFont(mem, bytes.Length);
+            if (pfc.Families.Length == 0) { Marshal.FreeCoTaskMem(mem); throw new InvalidDataException("That file is not a font Windows can read."); }
+            var fam = pfc.Families[0];
+            RegisteredFiles[hash] = fam.Name;
+            Keep.Add(pfc);
+            uint installed = 0;
+            AddFontMemResourceEx(mem, (uint)bytes.Length, IntPtr.Zero, ref installed);
+            var style = new[] { FontStyle.Regular, FontStyle.Bold, FontStyle.Italic, FontStyle.Bold | FontStyle.Italic }.First(fam.IsStyleAvailable);
+            int weight = style.HasFlag(FontStyle.Bold) ? 700 : 400;
+            if (!Embedded.TryGetValue(fam.Name, out var faces)) Embedded[fam.Name] = faces = new SortedDictionary<int, Face>();
+            faces[weight] = new Face { Family = fam, Style = style };
+            Cache.Clear();
+            return fam.Name;
+        }
+    }
+
+    /// <summary>The fonts added by the user so far (their family names).</summary>
+    public static IEnumerable<string> Added() { Load(); lock (Gate) return Embedded.Keys.Where(k => k is not ("DM Sans" or "Manrope")).ToList(); }
+
     public static bool IsEmbedded(string name) { Load(); return Embedded.ContainsKey(name); }
 
     /// <summary>A font for card text, sized in pixels. <paramref name="slant"/> is true when the caller must

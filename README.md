@@ -4,11 +4,15 @@ Card Studio is a portable Windows app for designing and printing cards. Design b
 
 Version 2 is a native Windows app (C# .NET 8, WinForms) packed into one self-contained file, `CardStudio.exe`. It needs nothing else installed: no .NET, no browser engine, no helper programs.
 
+## User manual (F1)
+
+Press **F1** in any Card Studio window (or choose **Help → User manual**) to open the manual in your browser, at the topic for what you are doing: the selected item, fill-in mode, the print dialog, a run being continued, the library … It covers every part of the app step by step, has a contents list and a search box (press **/** to jump to it), and prints cleanly. It is built into `CardStudio.exe` (`src/Help/Manual.html`), so it always matches the version you use.
+
 ## Run Card Studio
 
 Copy `CardStudio.exe` anywhere you can write to (Desktop, Documents, a USB stick) and double-click it.
 
-Your designs, settings and templates are saved in a `Card Studio Data` folder next to the exe, so they move with it. The autosaved design keeps its pictures as files in `Card Studio DataPictures` (each picture once), so autosave stays small and fast. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
+Your designs, settings and templates are saved in a `Card Studio Data` folder next to the exe, so they move with it. The autosaved design keeps its pictures as files in `Card Studio Data\Pictures` (each picture once), so autosave stays small and fast. If that folder can't be written to, the app saves to `%APPDATA%\Card Studio` instead. Use **Save project** to keep a project file as a backup or to move a design to another computer, and **Open** to load it.
 
 Project files (`.json`) and template files (`.cardtemplate.json`) are the same format as the earlier web/Electron version, so designs move both ways. To bring a design over from the earlier version, use **Save project** there and **Open** here.
 
@@ -18,15 +22,15 @@ The app isn't code-signed, so the first time you run it, Windows SmartScreen may
 
 | Requirement | Notes |
 | --- | --- |
-| Windows 10 or 11, 64-bit | |
-| .NET SDK 8 or newer | Any SDK from 8 up builds the `net8.0-windows` target (`C:\Program Files\dotnet\dotnet.exe`). |
-| Internet connection | First build only, to download the QRCoder package and the .NET runtime packs (skipped if they are already in the NuGet cache). |
+| Windows 10 (version 1809 or newer) or 11, 64-bit | |
+| .NET SDK 8 or newer | Any SDK from 8 up builds the `net8.0-windows10.0.19041.0` target (`C:\Program Files\dotnet\dotnet.exe`). |
+| Internet connection | First build only, to download the QRCoder and ZXing.Net packages, the .NET runtime packs and the Windows SDK projection (used for face detection) (skipped if they are already in the NuGet cache). |
 
 Build and try it:
 
 ```
 dotnet build src -c Debug
-src\bin\Debug\net8.0-windows\win-x64\CardStudio.exe
+src\bin\Debug\net8.0-windows10.0.19041.0\win-x64\CardStudio.exe
 ```
 
 Publish the single file:
@@ -35,7 +39,7 @@ Publish the single file:
 dotnet publish src -c Release -o dist
 ```
 
-This writes `dist\CardStudio.exe` (about 170 MB: uncompressed and compiled ahead of time for a fast start, the same settings as TeamWork). Close Card Studio before publishing. Publishing leaves `dist\Card Studio Data` alone.
+This writes `dist\CardStudio.exe` (about 240 MB: uncompressed and compiled ahead of time for a fast start, the same settings as TeamWork; about 65 MB of it is the Windows SDK projection for face detection). Close Card Studio before publishing. Publishing leaves `dist\Card Studio Data` alone.
 
 ### Tests
 
@@ -61,12 +65,34 @@ The exe has non-interactive test modes. Run them with a scratch folder, never yo
    - **Type on the card:** double-click a text item (or select it and press Enter). Escape or Ctrl+Enter finishes.
    - **Frame a photo:** double-click a picture, then drag the picture inside its frame and turn the wheel to zoom it. Enter finishes.
    - **Right-click** for cut, copy, paste, duplicate, delete, lock, and bring forward / send back.
-5. **Properties** for one item: text (font, size, colour, bold, italic, underline, strikethrough, alignment, **outline**); shapes (fill, **gradient** to a second colour at any angle, **outline**, corner radius); pictures (fit, **frame: rectangle, rounded or circle**, zoom and position inside the frame, **border**). **Size & position** sets width, height, left and top in millimetres, the angle and the opacity; **Align to card** places the item at an edge or the centre.
+5. **Properties** for one item: text (font, size, colour, bold, italic, underline, strikethrough, alignment, **outline**, **Shrink to fit**: a long name gets smaller until it fits its box instead of being cut off); shapes (fill, **gradient** to a second colour at any angle, **outline**, corner radius); pictures (fit, **frame: rectangle, rounded or circle**, zoom and position inside the frame, **border**). **Size & position** sets width, height, left and top in millimetres, the angle and the opacity; **Align to card** places the item at an edge or the centre.
 6. Properties for **several items**: line them up with each other (left, centre, right, top, middle, bottom), **spread them evenly** across or down, give them the same width or height, lock or unlock them all.
 7. **Lock** keeps an item from moving or resizing; its content can still be changed. The **Layers** list shows every item, top first; click the padlock to lock or unlock, and use ▲ ▼ (or Ctrl+] / Ctrl+[, with Shift for top / bottom) to change the stacking order.
 8. Under **Background**, pick a colour or a picture for the current side. With a picture, choose **Fill card** (cover, crop the edges) or **Fit image** (show all).
 
 **Zoom:** Ctrl + wheel over the card (25–400 %), the slider in the status bar, or **Fit** (Ctrl+0). A card larger than the view scrolls with the wheel (Shift + wheel: across), the middle mouse button, or Space + drag. **Safe area** shows or hides the dotted 3 mm safe area.
+
+**Rulers and grid:** millimetre rulers run along the card's top and left edges, with a marker where the pointer is; the status bar shows the pointer's position in mm. **Grid** in the status bar shows a 5 mm grid (1 mm when zoomed in), and dragged items snap to it as well.
+
+**Photo tools:** for a picture, **Photo** in Properties sets **Brightness** and **Contrast** (−100 to 100) and **B & W**. **☺ Fit the face** finds the face in the photo with Windows' own face detection (on this computer, nothing is uploaded) and frames it: the picture fills the frame, with the face centred and at a passport-like size. Change it afterwards by double-clicking the picture.
+
+### Fonts and the library
+
+Choose **Library** in the toolbar for things you use in every design. It is kept in `Card Studio Data\Library`, so it travels with the app.
+
+- **Pictures and logos**: **Add picture…**, then **Insert** one into the current side. A picture already on a card can be added with **Add to library** in its Properties.
+- **Fonts**: **Add font…** takes a .ttf or .otf file (for example your company's font). It appears in every font list, also as **Add font…** at the bottom of the list. A design that uses it keeps a copy of the font, so it looks and prints the same on a computer that doesn't have it.
+- **Brand colours**: up to 16 colours that appear as the custom colours in every colour picker. Right-click one to remove it.
+
+### Fill-in mode for staff
+
+Fill-in mode lets someone print personalised cards without being able to change the design by accident.
+
+1. Design the card, then select each item staff should fill in (for example the name, the department and the photo) and choose **Fill-in field** in its Properties. Fields show a dashed outline.
+2. Choose **✎ Fill-in** in the top bar. Properties becomes a short **Fill in the card** form with just those fields. Everything else is locked: the other items can't be selected or moved, and the card setup, Add buttons, layers and editing shortcuts are put away.
+3. Staff type into the form (or double-click a field on the card). For a photo field, **Choose photo…** (or double-click the photo) picks a picture and frames the face automatically. Then **Print cards** as usual.
+
+Fill-in mode is saved with the design, so a design saved in fill-in mode opens in it. Choose **✎ Fill-in on** again to go back to designing.
 
 **Copy and paste:** Ctrl+C / Ctrl+X / Ctrl+V copy items with their pictures, also to the other side, another design or another copy of Card Studio; text copied from another program pastes as a text item. Ctrl+A selects everything on the side.
 
@@ -91,9 +117,15 @@ Choose **Print cards** in the top bar (or the shortcut at the bottom right). The
 
 The dialog shows the first card (and the last one, for a run) exactly as it will print, and checks the design first: blank sides, content outside the card edge, pictures that can't be read, barcodes that can't be encoded, QR codes with too much content, and placeholders that won't be filled in.
 
-After printing, Card Studio asks whether the cards printed correctly. Choose **Yes** and the card number moves on (after `JTG001` to `JTG005`, the next number is `JTG006`); choose **No** to keep the same number so you can print those cards again. The next number is remembered between sessions. To reprint a damaged card, type its number and print 1 card.
+After printing, Card Studio asks whether the cards printed correctly. **All printed** moves the card number on (after `JTG001` to `JTG005`, the next number is `JTG006`); **None printed** keeps the same number so you can print those cards again. The next number is remembered between sessions. To reprint a damaged card, type its number and print 1 card.
 
-To put the card number on a card, add a **No.** item, use `{{CardNo}}` in a text, QR or barcode item, or add a **Barcode** (a Code 128 barcode of `{{CardNo}}` by default). Text can also use `{{Year}}`, `{{YY}}`, `{{Month}}`, `{{Day}}` and `{{Today}}`, filled in with the date of printing. Placeholder names ignore case and punctuation: `{{Card No}}` and `{{card_no}}` work too.
+### Stopping and continuing a run
+
+While a run prints, a window shows which card is going to the printer and how far the run is. **Stop after this card** (or Esc) ends the run after the card being printed, front and back, and sends no more; what was already sent still prints. Use it when the ribbon or the cards run out.
+
+After a run (stopped or not), **Some printed…** asks for the last card that printed correctly. The card number moves on to the card after it, and the print dialog stays open with only the cards that are left (**Continue the run**), or, with a spreadsheet, from the next row. The print history records how much of each run printed (for example "3 of 5 printed correctly, 2 to print").
+
+To put the card number on a card, add a **No.** item, use `{{CardNo}}` in a text, QR or barcode item, or add a **Barcode** (a Code 128 barcode of `{{CardNo}}` by default). A barcode's **Type** in Properties can be **Code 128**, **Code 39** (asset tags), **EAN-13** (12 digits plus the check digit), **Data Matrix** (a small square code for any text) or **PDF417** (a wide code for a lot of text, as on ID cards). Like QR codes, every barcode prints with each module on whole printer dots; the self-test prints each type and reads it back with a scanner library. Text can also use `{{Year}}`, `{{YY}}`, `{{Month}}`, `{{Day}}` and `{{Today}}`, filled in with the date of printing. Placeholder names ignore case and punctuation: `{{Card No}}` and `{{card_no}}` work too.
 
 ### Data merge: one card per spreadsheet row
 
@@ -123,9 +155,10 @@ Card Studio draws each side on white at the printer's own resolution while print
 ## Source layout
 
 - `src/` — the native app (`CardStudio.csproj`).
-  - `Model/` — the design (`Project.cs`, the file format), card numbers and placeholders (`Numbering.cs`), the data folder and settings (`Storage.cs`), templates (`Templates.cs`).
-  - `Render/` — card drawing for screen and print (`CardRenderer.cs`), fonts (`Fonts.cs`, DM Sans and Manrope embedded), pictures (`Images.cs`), QR and Code 128 (`Codes.cs`), printing (`CardPrinter.cs`).
-  - `UI/` — the main window (`MainForm.cs`), the card canvas (`CardCanvas.cs`), the print, template and about windows, and the theme and controls (`Theme.cs`).
+  - `Model/` — the design (`Project.cs`, the file format), card numbers and placeholders (`Numbering.cs`), the data folder and settings (`Storage.cs`), templates (`Templates.cs`), the library (`Library.cs`).
+  - `Render/` — card drawing for screen and print (`CardRenderer.cs`), fonts (`Fonts.cs`, DM Sans and Manrope embedded, plus added fonts), pictures (`Images.cs`), face framing (`FaceFit.cs`), QR and Code 128 (`Codes.cs`), the other barcode types (`Barcodes.cs`), printing (`CardPrinter.cs`).
+  - `UI/` — the main window (`MainForm.cs`), the card canvas (`CardCanvas.cs`), the print, printing-progress, template, history, library and about windows, the manual (`Manual.cs`), and the theme and controls (`Theme.cs`).
+  - `Help/Manual.html` — the user manual, embedded into the exe.
   - `SelfTest.cs` — the test modes.
 - `fonts/`, `templates/` — font files and template pictures, embedded into the exe.
 - The earlier web/Electron version (`index.html`, `app.js`, `*.css`, `qrcode.js`, `templates.js`, `electron/`, `package.json`) is still in the repository for reference.
@@ -133,4 +166,4 @@ Card Studio draws each side on white at the printer's own resolution while print
 ## Notes
 
 - Designs are kept on this computer only. They are not uploaded anywhere.
-- QR codes use [QRCoder](https://github.com/codebude/QRCoder) (MIT). Font licences: `fonts/DM-Sans-OFL.txt` and `fonts/Manrope-OFL.txt`.
+- QR codes use [QRCoder](https://github.com/codebude/QRCoder) (MIT); Code 39, EAN-13, Data Matrix and PDF417 use [ZXing.Net](https://github.com/micjahn/ZXing.Net) (Apache 2.0). Font licences: `fonts/DM-Sans-OFL.txt` and `fonts/Manrope-OFL.txt`.

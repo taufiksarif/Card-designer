@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Studio user manual</title>
+<style>
+:root { --bg:#f6f7fa; --card:#ffffff; --text:#1d1d1f; --muted:#5f6068; --line:#e2e5eb; --accent:#0a6fe0; --tip:#eef5ff; --warn:#fff4dc; --mark:#ffe58a; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#16171c; --card:#1e1f25; --text:#f0f0f3; --muted:#a3a3ad; --line:#30313a; --accent:#5aa6ff; --tip:#1b2a40; --warn:#3a3016; --mark:#6b5a12; }
+}
+* { box-sizing:border-box; }
+body { margin:0; font:15px/1.6 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); }
+a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+.side { position:fixed; top:0; left:0; bottom:0; width:290px; overflow-y:auto; background:var(--card); border-right:1px solid var(--line); padding:18px 16px 40px; }
+.side h1 { font-size:20px; margin:0 0 2px; } .side .ver { color:var(--muted); font-size:13px; margin-bottom:12px; }
+#q { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+#count { color:var(--muted); font-size:12px; margin:6px 2px 8px; min-height:16px; }
+.side ol { list-style:none; padding:0; margin:0; counter-reset:t; }
+.side li a { display:block; padding:5px 8px; border-radius:6px; color:var(--text); }
+.side li a::before { counter-increment:t; content:counter(t) ". "; color:var(--muted); }
+.side li a:hover, .side li a.on { background:var(--tip); text-decoration:none; }
+.side li.hide { display:none; }
+main { margin-left:290px; padding:28px 40px 80px; max-width:1020px; }
+section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px 26px; margin:0 0 18px; scroll-margin-top:16px; }
+section.hide { display:none; }
+h2 { font-size:21px; margin:0 0 6px; } h3 { font-size:16px; margin:18px 0 4px; }
+.lead { color:var(--muted); margin:0 0 10px; }
+kbd { border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:0 5px; font:13px Consolas, monospace; background:var(--bg); }
+.b { font-weight:600; }
+.tip, .warn { border-radius:8px; padding:9px 13px; margin:10px 0; } .tip { background:var(--tip); } .warn { background:var(--warn); }
+.tip::before { content:"Tip: "; font-weight:600; } .warn::before { content:"Important: "; font-weight:600; }
+table { border-collapse:collapse; width:100%; margin:8px 0; } td, th { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; } th { background:var(--bg); }
+mark { background:var(--mark); color:inherit; border-radius:3px; }
+.top { font-size:13px; float:right; }
+@media print {
+  .side, #q, .top { display:none; } main { margin:0; padding:0; max-width:none; }
+  section { break-inside:avoid; border:none; padding:0 0 12px; } section.hide { display:block; }
+  body { background:#fff; color:#000; }
+}
+</style>
+</head>
+<body>
+<nav class="side">
+  <h1>Card Studio manual</h1>
+  <div class="ver">Version {{VERSION}} &nbsp;·&nbsp; <a href="javascript:window.print()">Print</a></div>
+  <input id="q" type="search" placeholder="Search the manual…  ( / )" autocomplete="off">
+  <div id="count"></div>
+  <ol id="toc"></ol>
+</nav>
+<main>
+
+<section id="start">
+<h2>Getting started</h2>
+<p class="lead">Card Studio designs ID cards, badges and tags, and prints them one at a time or as a numbered run on a card printer.</p>
+<h3>The first time</h3>
+<ol>
+<li>Copy <span class="b">CardStudio.exe</span> anywhere you can save files (the Desktop, Documents or a USB stick) and double-click it. Nothing needs to be installed and no administrator rights are needed.</li>
+<li>If Windows shows "Windows protected your PC", choose <span class="b">More info → Run anyway</span>. This appears because the app isn't code-signed.</li>
+<li>Choose <span class="b">Templates</span> in the top bar to start from a ready-made card, such as the <span class="b">Jumper Tag</span>, or start from a blank card.</li>
+<li>When the design is ready, choose <span class="b">Print cards</span>. The first time, choose your card printer under <span class="b">Printer on this computer</span> (see <a href="#printer">The printer on this computer</a>).</li>
+</ol>
+<h3>The window</h3>
+<ul>
+<li><span class="b">Top bar:</span> the design's name, undo and redo, <span class="b">Theme</span>, <span class="b">Fill-in</span> mode, <span class="b">Help</span> (this manual and About), <span class="b">New</span>, <span class="b">Open</span>, <span class="b">Save project</span>, <span class="b">Templates</span> and <span class="b">Print cards</span>.</li>
+<li><span class="b">Left:</span> <span class="b">Card setup</span> (card size, orientation, background) and <span class="b">Layers</span>, the list of everything on the side you are designing.</li>
+<li><span class="b">Middle:</span> the card. Above it, <span class="b">Front</span> / <span class="b">Back</span> and the <span class="b">Add</span> buttons. Below it, the status bar with the pointer's position, <span class="b">Safe area</span>, <span class="b">Grid</span> and the zoom.</li>
+<li><span class="b">Right:</span> <span class="b">Properties</span> of the selected item.</li>
+</ul>
+<p>Press <kbd>F1</kbd> in any Card Studio window to open this manual at the topic for what you are doing.</p>
+<div class="tip"><span class="b">Theme</span> in the top bar picks <span class="b">Same as Windows</span>, <span class="b">Light</span>, <span class="b">Dark</span>, or the gradient themes <span class="b">Sunrise</span> and <span class="b">Sunset</span>. Each computer remembers its choice.</div>
+</section>
+
+<section id="design">
+<h2>Designing a card</h2>
+<p class="lead">A card has a front and a back. Each side has a background and items: text, pictures, QR codes, barcodes, card numbers and shapes.</p>
+<h3>Card setup</h3>
+<ol>
+<li>Choose a <span class="b">Card size</span>: CR80 / ID-1 (85.6 × 54 mm, the usual ID card), CR79, CR100, ISO ID-2 or ID-3, or type your own width and height in millimetres.</li>
+<li>Choose <span class="b">Landscape</span> or <span class="b">Portrait</span>.</li>
+<li>Under <span class="b">Background</span>, pick a colour or a picture for the side you are on. With a picture, choose <span class="b">Fill card · crop edges</span> or show the whole picture.</li>
+</ol>
+<h3>Adding and changing items</h3>
+<ol>
+<li>Switch to <span class="b">Front</span> or <span class="b">Back</span> (<kbd>Alt</kbd>+<kbd>1</kbd> / <kbd>Alt</kbd>+<kbd>2</kbd>).</li>
+<li>Choose an <span class="b">Add</span> button: <span class="b">Text</span>, <span class="b">Image</span>, <span class="b">QR</span>, <span class="b">No.</span> (card number), <span class="b">Barcode</span>, <span class="b">Shape</span> or <span class="b">Library</span>.</li>
+<li>Click an item to select it, and change it in <span class="b">Properties</span> on the right.</li>
+</ol>
+<h3>On the card</h3>
+<table>
+<tr><th>To</th><th>Do this</th></tr>
+<tr><td>Move</td><td>Drag the item. <kbd>Shift</kbd> keeps it to one direction. The arrow keys nudge it (<kbd>Shift</kbd>: 10 times as far).</td></tr>
+<tr><td>Resize</td><td>Drag a square handle. <kbd>Shift</kbd> on a corner keeps the proportions.</td></tr>
+<tr><td>Rotate</td><td>Drag the round handle above the item. <kbd>Shift</kbd> turns in 15° steps.</td></tr>
+<tr><td>Select several</td><td><kbd>Shift</kbd>- or <kbd>Ctrl</kbd>-click items, or drag a box from an empty part of the card. <kbd>Ctrl</kbd>+<kbd>A</kbd> selects everything on the side.</td></tr>
+<tr><td>Type in a text</td><td>Double-click it, or select it and press <kbd>Enter</kbd>. <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>Enter</kbd> finishes.</td></tr>
+<tr><td>More</td><td>Right-click for cut, copy, paste, duplicate, delete, lock and the stacking order.</td></tr>
+</table>
+<p>With one item selected, <span class="b">Size &amp; position</span> in Properties sets the width, height, left and top in millimetres, the angle and the opacity, and <span class="b">Align to card</span> puts it at an edge or the centre. With several selected, Properties lines them up with each other, spreads them evenly, or makes them the same width or height.</p>
+<h3>Shapes</h3>
+<p><span class="b">Shape</span> adds a rectangle, rounded rectangle, ellipse, triangle, diamond, pentagon, hexagon or star. A shape can have a <span class="b">gradient</span> to a second colour at any angle, an <span class="b">outline</span>, and rounded corners.</p>
+<div class="tip">Keep important text inside the dotted <span class="b">safe area</span>, 3 mm from the edge: card printers can be slightly off at the edges.</div>
+<p>Everything is saved automatically as you work. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes, back through the whole session.</p>
+</section>
+
+<section id="text">
+<h2>Text and fonts</h2>
+<p class="lead">Text items show words, names, or card numbers and spreadsheet columns through placeholders.</p>
+<ul>
+<li><span class="b">Content:</span> type the text in Properties or on the card. It can include placeholders such as <code>{{CardNo}}</code> or <code>{{Today}}</code> (see <a href="#numbers">Card numbers and placeholders</a>) and spreadsheet columns such as <code>{{First name}}</code> (see <a href="#merge">Data merge</a>).</li>
+<li><span class="b">Font:</span> the font, size, colour, bold, italic, underline, strikethrough and alignment. <span class="b">Outline</span> draws a coloured edge around the letters.</li>
+<li><span class="b">Shrink to fit:</span> a long text gets smaller until it fits its box, instead of being cut off. Turn this on for names from a spreadsheet, where some are much longer than others.</li>
+</ul>
+<h3>Your own fonts</h3>
+<ol>
+<li>Open the font list and choose <span class="b">Add font…</span> at the bottom, or add it in the <a href="#library">Library</a>.</li>
+<li>Choose a <code>.ttf</code> or <code>.otf</code> file, for example your company's font.</li>
+</ol>
+<p>The font then appears in every font list. A design that uses it keeps a copy of the font inside the design, so it looks and prints the same on a computer that doesn't have the font.</p>
+</section>
+
+<section id="pictures">
+<h2>Pictures and photos</h2>
+<p class="lead">Pictures can be PNG, JPEG, BMP, GIF or TIFF. Photos taken sideways are turned upright, and the original picture is kept for printing.</p>
+<h3>A picture's settings</h3>
+<ul>
+<li><span class="b">Fit:</span> <span class="b">Fill frame · crop edges</span> fills the item and crops what sticks out; <span class="b">Show full picture</span> shows all of it.</li>
+<li><span class="b">Frame:</span> rectangle, rounded or circle, with an optional <span class="b">border</span> colour and width.</li>
+<li><span class="b">Framing:</span> double-click the picture (or choose <span class="b">Position…</span>), then drag the picture inside its frame and turn the mouse wheel to zoom. <kbd>Enter</kbd> finishes. <span class="b">Reset</span> puts it back.</li>
+<li><span class="b">Replace picture…</span> keeps the item's place, size and frame.</li>
+</ul>
+<h3>Photo tools</h3>
+<ul>
+<li><span class="b">Brightness</span> and <span class="b">Contrast</span>, from −100 to 100 (0 is the photo as taken).</li>
+<li><span class="b">B &amp; W</span> prints the photo in black and white.</li>
+<li><span class="b">☺ Fit the face</span> finds the face in the photo and frames it like a passport photo: the photo fills the frame, with the face centred and at the right size. It uses Windows' own face detection on this computer; nothing is uploaded. Adjust it afterwards by double-clicking the photo.</li>
+</ul>
+<div class="tip">For ID photos, use a <span class="b">circle</span> or <span class="b">rounded</span> frame and <span class="b">Fit the face</span>. In <a href="#fillin">fill-in mode</a>, choosing a new photo fits the face automatically.</div>
+</section>
+
+<section id="codes">
+<h2>QR codes and barcodes</h2>
+<p class="lead">Codes print sharp: every module covers a whole number of printer dots, so they scan reliably.</p>
+<h3>QR codes</h3>
+<p><span class="b">QR</span> adds a QR code. Its content can be a web address, any text, the card number (<code>{{CardNo}}</code>) or spreadsheet columns.</p>
+<h3>Barcodes</h3>
+<p><span class="b">Barcode</span> adds a barcode of the card number. Choose its <span class="b">Type</span> in Properties:</p>
+<table>
+<tr><th>Type</th><th>Holds</th><th>Used for</th></tr>
+<tr><td>Code 128</td><td>Letters, digits and symbols, up to 80</td><td>Card numbers and most scanners: the default</td></tr>
+<tr><td>Code 39</td><td>Capital letters, digits, <code>- . $ / + %</code> and space, up to 40</td><td>Asset tags and older scanners</td></tr>
+<tr><td>EAN-13</td><td>12 digits (the check digit is added) or 13 digits with a correct check digit</td><td>Product numbers</td></tr>
+<tr><td>Data Matrix</td><td>Any text, also long text, in a small square</td><td>Small items; read by 2D scanners and phones</td></tr>
+<tr><td>PDF417</td><td>A lot of text in a wide code</td><td>ID cards and driving licences; read by 2D scanners</td></tr>
+</table>
+<p>Changing the type gives the item that type's usual shape: square for Data Matrix, wide for the others. If the content doesn't fit the type, the card shows what the type can hold, and the print dialog warns before printing.</p>
+<div class="tip">Give a barcode enough room: at least 30 mm wide for a card number in Code 128. Keep codes dark on white; don't put them over a picture or a gradient.</div>
+</section>
+
+<section id="layers">
+<h2>Layers, locking and order</h2>
+<p class="lead">The <span class="b">Layers</span> list on the left shows every item on the side, the top one first.</p>
+<ul>
+<li>Click an item in the list to select it (<kbd>Shift</kbd>/<kbd>Ctrl</kbd>-click to select several).</li>
+<li>▲ and ▼, or <kbd>Ctrl</kbd>+<kbd>]</kbd> and <kbd>Ctrl</kbd>+<kbd>[</kbd>, move it up and down. Add <kbd>Shift</kbd> to bring it to the top or send it to the bottom.</li>
+<li>Click the padlock to <span class="b">lock</span> an item: it can't be moved or resized by accident, but its content can still be changed.</li>
+</ul>
+<h3>Copy and paste</h3>
+<p><kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> copy items with their pictures, also to the other side, another design or another copy of Card Studio. Text copied from another program pastes as a text item. <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates.</p>
+</section>
+
+<section id="rulers">
+<h2>Rulers, grid, snapping and zoom</h2>
+<ul>
+<li><span class="b">Rulers</span> in millimetres run along the top and left of the card, with a marker where the pointer is. The status bar shows the pointer's exact position in mm.</li>
+<li><span class="b">Grid</span> in the status bar shows a 5 mm grid (1 mm when zoomed in), and items snap to it.</li>
+<li><span class="b">Snapping:</span> dragged items snap to the card's edges and centre, the safe area, and other items' edges and centres, with pink guide lines. Hold <kbd>Alt</kbd> while dragging to place an item freely.</li>
+<li><span class="b">Safe area</span> shows or hides the dotted line 3 mm inside the edge.</li>
+<li><span class="b">Zoom:</span> <kbd>Ctrl</kbd> + mouse wheel over the card (25–400 %), the slider in the status bar, or <span class="b">Fit</span> (<kbd>Ctrl</kbd>+<kbd>0</kbd>). A large card scrolls with the wheel (<kbd>Shift</kbd> + wheel: across), the middle mouse button, or <kbd>Space</kbd> + drag.</li>
+</ul>
+</section>
+
+<section id="library">
+<h2>The library: logos, fonts and brand colours</h2>
+<p class="lead">Choose <span class="b">Library</span> in the toolbar for the things you use in every design. The library is kept in <code>Card Studio Data\Library</code>, so it travels with the app.</p>
+<ul>
+<li><span class="b">Pictures and logos:</span> <span class="b">Add picture…</span>, then <span class="b">Insert</span> one onto the side you are on. A picture already on a card can be added with <span class="b">Add to library</span> in its Properties. ✕ removes it from the library; designs that use it keep their copy.</li>
+<li><span class="b">Fonts:</span> <span class="b">Add font…</span> adds a <code>.ttf</code> or <code>.otf</code> file to every font list (see <a href="#text">Text and fonts</a>).</li>
+<li><span class="b">Brand colours:</span> up to 16 colours that appear as the custom colours in every colour picker, so the company's exact colours are always one click away. Click one to change it; right-click to remove it.</li>
+</ul>
+</section>
+
+<section id="fillin">
+<h2>Fill-in mode for staff</h2>
+<p class="lead">Fill-in mode lets someone personalise and print cards from a finished design without being able to change the design by accident.</p>
+<h3>Preparing a design</h3>
+<ol>
+<li>Finish the design.</li>
+<li>Select each item staff should fill in (for example the name, the department and the photo) and choose <span class="b">Fill-in field</span> in its Properties. Fields get a dashed outline.</li>
+<li>Choose <span class="b">✎ Fill-in</span> in the top bar, and save the design (<span class="b">Save project</span> or as a template). A design saved in fill-in mode opens in fill-in mode.</li>
+</ol>
+<h3>Filling in a card</h3>
+<ol>
+<li>Properties shows <span class="b">Fill in the card</span>: a short form with just the fields.</li>
+<li>Type the text into the form, or double-click a field on the card.</li>
+<li>For a photo, choose <span class="b">Choose photo…</span> or double-click the photo on the card. The face is framed automatically.</li>
+<li>Choose <span class="b">Print cards</span>.</li>
+</ol>
+<p>Everything else is locked: the other items can't be selected or moved, and the card setup, the Add buttons, the layers and the editing shortcuts are put away. Choose <span class="b">✎ Fill-in on</span> again to go back to designing.</p>
+</section>
+
+<section id="templates">
+<h2>Templates</h2>
+<p class="lead">A template is a finished design to start new cards from.</p>
+<ul>
+<li>Choose <span class="b">Templates</span> in the top bar to see every built-in and saved template as a picture of its card. Choose one to load it; the current design can be brought back with undo.</li>
+<li><span class="b">Save template</span> keeps the current design as a template. Templates go into <code>Card Studio Data\Templates</code>, or another folder you pick with <span class="b">Choose folder…</span>, such as a shared network folder so everyone uses the same designs.</li>
+</ul>
+<p>Templates (<code>.cardtemplate.json</code>) and project files (<code>.json</code>) are the same format as the earlier web version of Card Studio, so designs move both ways.</p>
+</section>
+
+<section id="numbers">
+<h2>Card numbers and placeholders</h2>
+<p class="lead">Every card in a run gets its own number: <code>JTG001</code>, <code>JTG002</code>, <code>JTG003</code> …</p>
+<ul>
+<li>Put the number on a card with <span class="b">No.</span>, with <code>{{CardNo}}</code> in a text, QR or barcode, or with a <span class="b">Barcode</span> (of <code>{{CardNo}}</code> by default).</li>
+<li>The number for the first card is set when you print. The last group of digits counts up and keeps its leading zeros: <code>JTG999</code> is followed by <code>JTG1000</code>. Letters after the digits stay: <code>JTG001-X</code>, <code>JTG002-X</code>.</li>
+<li>After a run, Card Studio asks which cards printed correctly, and the next number moves on past them. It is remembered between sessions.</li>
+</ul>
+<h3>Placeholders</h3>
+<table>
+<tr><th>Placeholder</th><th>Shows</th></tr>
+<tr><td><code>{{CardNo}}</code></td><td>The card number</td></tr>
+<tr><td><code>{{Year}}</code>, <code>{{YY}}</code>, <code>{{Month}}</code>, <code>{{Day}}</code></td><td>The date of printing, e.g. <code>2026</code>, <code>26</code>, <code>12</code>, <code>06</code> (always two digits)</td></tr>
+<tr><td><code>{{Today}}</code></td><td>The full date of printing, in this computer's date format</td></tr>
+<tr><td><code>{{Column name}}</code></td><td>A column of the spreadsheet (see <a href="#merge">Data merge</a>)</td></tr>
+</table>
+<p>Names ignore capitals, spaces and punctuation: <code>{{Card No}}</code> and <code>{{card_no}}</code> work too. Card numbers can include dates: <code>JTG{{YY}}-001</code> prints as <code>JTG26-001</code>.</p>
+</section>
+
+<section id="print">
+<h2>Printing cards</h2>
+<p class="lead">Choose <span class="b">Print cards</span> in the top bar (<kbd>Ctrl</kbd>+<kbd>P</kbd>).</p>
+<ol>
+<li><span class="b">Card number:</span> the number of the first card. The dialog shows the next number after this print.</li>
+<li><span class="b">Quantity:</span> 1 to 500 cards, numbered in sequence.</li>
+<li><span class="b">Sides:</span> <span class="b">Front only</span> or <span class="b">Front and back</span>.</li>
+<li><span class="b">Colour:</span> <span class="b">Vivid</span> (the default) strengthens colours, because card printers print paler than a screen shows. <span class="b">Extra vivid</span> does more. <span class="b">As designed</span> prints the colours unchanged. Black text and codes always print as pure black.</li>
+<li>Check the preview: the first card (and the last one of a run) exactly as it will print. The box above the preview lists problems, such as text outside the card, pictures that can't be read or barcodes that can't hold their content.</li>
+<li>Choose <span class="b">Print</span>.</li>
+</ol>
+<p>While the cards print, a window shows which card is going to the printer, with <span class="b">Stop after this card</span> (see <a href="#resume">Stopping and continuing a run</a>). Afterwards, Card Studio asks whether the cards printed correctly.</p>
+<div class="tip">To reprint a damaged card, type its number and print 1 card. <span class="b">History…</span> shows every run and can put one back in the dialog.</div>
+</section>
+
+<section id="resume">
+<h2>Stopping and continuing a run</h2>
+<p class="lead">When the ribbon or the cards run out half-way through a run, stop it and carry on later from the next card.</p>
+<h3>Stopping</h3>
+<ol>
+<li>While a run prints, choose <span class="b">Stop after this card</span> (or press <kbd>Esc</kbd>) in the printing window.</li>
+<li>Card Studio finishes the card it is on (front and back stay together) and sends no more. Cards already sent to the printer still print.</li>
+</ol>
+<h3>Which cards printed</h3>
+<p>After every run, Card Studio asks:</p>
+<ul>
+<li><span class="b">All printed:</span> the next card number moves on past the run, and the dialog closes.</li>
+<li><span class="b">Some printed…:</span> choose the <span class="b">last card that printed correctly</span>. The next number moves on to the card after it, and the print dialog stays open with only the cards that are left.</li>
+<li><span class="b">None printed:</span> the number stays, so the same cards can be printed again.</li>
+</ul>
+<h3>Continuing</h3>
+<ol>
+<li>Change the ribbon or load cards, and check the printer is ready.</li>
+<li>The print dialog shows <span class="b">Continue the run</span> with the cards that are left. Choose <span class="b">Print</span>.</li>
+</ol>
+<div class="warn">If the printer itself stopped with an error, also clear the job in Windows (<span class="b">Settings → Bluetooth &amp; devices → Printers &amp; scanners</span> → the printer → <span class="b">Open print queue</span>) before continuing, or the old job may print again when the printer is ready.</div>
+<p>With a spreadsheet, continuing starts from the row after the last good card. The <a href="#history">print history</a> records how much of each run printed.</p>
+</section>
+
+<section id="merge">
+<h2>Data merge: one card per spreadsheet row</h2>
+<p class="lead">Print a card for every person in an Excel or CSV list, each with their own name, department and photo.</p>
+<ol>
+<li>Make a spreadsheet whose first row holds the column names, e.g. <code>First name</code>, <code>Last name</code>, <code>Department</code>, <code>Photo</code>.</li>
+<li>In the design, use the columns in text, QR or barcode items: <code>{{First name}} {{Last name}}</code>.</li>
+<li>For photos, select a picture item and type <code>{{Photo}}</code> in <span class="b">Picture from spreadsheet column</span>. Each card then shows the picture file named in that column: a file name in the same folder as the spreadsheet, or a full path.</li>
+<li>In <span class="b">Print cards → Data merge</span>, choose <span class="b">Spreadsheet…</span> and pick the file.</li>
+<li><span class="b">Rows … to …</span> picks part of the list (up to 500 cards per run). The preview shows the first and last cards with their rows.</li>
+</ol>
+<p>Column names ignore capitals, spaces and punctuation. The checks warn about placeholders that match no column and photo files that can't be found. Old Excel files (<code>.xls</code>) must be saved as <code>.xlsx</code> or CSV first.</p>
+<div class="tip">Turn on <span class="b">Shrink to fit</span> for name fields, so long names still fit their box.</div>
+</section>
+
+<section id="history">
+<h2>Print history</h2>
+<p class="lead"><span class="b">Print cards → History…</span> lists every run.</p>
+<p>For each run you see when it printed, the design, the card numbers (or spreadsheet rows), the sides, the printer, and the answer to "did the cards print correctly?", including runs where only some cards printed. Choose a run and <span class="b">Print again</span> to put its first card number, quantity and sides back in the print dialog.</p>
+<p>The history is kept in <code>print-history.jsonl</code> in the data folder.</p>
+</section>
+
+<section id="printer">
+<h2>The printer on this computer</h2>
+<p class="lead">In <span class="b">Print cards → Printer on this computer</span>, choose the card printer once. Cards then go straight to it, without the Windows print dialog.</p>
+<ul>
+<li>Each computer keeps its own printer and settings, so the same copy of Card Studio (for example on a USB stick) can print on different computers. <span class="b">Ask each time</span> shows the Windows print dialog instead.</li>
+<li><span class="b">Preferences…</span> opens the printer driver's own settings (two-sided printing, ribbon, colour) and keeps them for this computer. For <span class="b">Front and back</span>, turn on two-sided printing there; otherwise each side prints on its own card.</li>
+<li><span class="b">Position (mm)</span> moves the printed card right and down (minus: left and up) in 0.5 mm steps, for a printer that prints slightly off-centre.</li>
+<li><span class="b">Print alignment test</span> prints a front and a back with targets at the corners and the centre, to check the position and how the back lines up with the front.</li>
+</ul>
+<p>The paper size is matched to the card automatically. If the chosen printer isn't installed on this computer, Card Studio says so and prints nothing.</p>
+<div class="tip">Windows 11's print dialog says "This app doesn't support print preview". That's expected: Card Studio shows its own preview in the print dialog, exactly as the cards will print.</div>
+</section>
+
+<section id="files">
+<h2>Saving, opening and moving designs</h2>
+<ul>
+<li>Card Studio saves the current design automatically, in the <code>Card Studio Data</code> folder next to <span class="b">CardStudio.exe</span>. If that folder can't be written to, it uses <code>%APPDATA%\Card Studio</code>. <span class="b">Help → About</span> shows which folder is used.</li>
+<li><span class="b">Save project</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) saves the design to a file you choose: as a backup, or to take it to another computer. <span class="b">Open</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>) loads one. A project file contains its pictures and fonts.</li>
+<li><span class="b">New</span> starts a blank card. Undo brings the previous design back.</li>
+</ul>
+<p>To move Card Studio to another computer, copy <span class="b">CardStudio.exe</span> together with its <code>Card Studio Data</code> folder. Designs stay on your computer: nothing is uploaded.</p>
+</section>
+
+<section id="keys">
+<h2>Keyboard shortcuts</h2>
+<table>
+<tr><th>Keys</th><th>Does</th></tr>
+<tr><td><kbd>F1</kbd></td><td>This manual, at the topic for what you are doing</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Print cards</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Save project / Open</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo (also <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>)</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Copy / cut / paste items</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Duplicate</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Select everything on the side</td></tr>
+<tr><td><kbd>Delete</kbd></td><td>Delete the selected items</td></tr>
+<tr><td>Arrow keys</td><td>Nudge the selected items (<kbd>Shift</kbd>: further)</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Type in the selected text</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Finish typing or framing; clear the selection</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>]</kbd> / <kbd>Ctrl</kbd>+<kbd>[</kbd></td><td>Bring forward / send back (<kbd>Shift</kbd>: to the top / bottom)</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>1</kbd> / <kbd>Alt</kbd>+<kbd>2</kbd></td><td>Front / back</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Fit the card in the window</td></tr>
+<tr><td><kbd>Ctrl</kbd> + wheel</td><td>Zoom</td></tr>
+<tr><td><kbd>Space</kbd> + drag</td><td>Scroll a zoomed card</td></tr>
+<tr><td><kbd>Alt</kbd> while dragging</td><td>Place without snapping</td></tr>
+</table>
+</section>
+
+<section id="help">
+<h2>Problems and questions</h2>
+<h3>The cards print slightly off-centre</h3>
+<p>Print the <span class="b">alignment test</span> and set <span class="b">Position (mm)</span> in <a href="#printer">Printer on this computer</a>.</p>
+<h3>The back prints on a separate card</h3>
+<p>Turn on two-sided printing in the printer's <span class="b">Preferences…</span> in the print dialog.</p>
+<h3>Colours print paler than on screen</h3>
+<p>Use <span class="b">Vivid</span> or <span class="b">Extra vivid</span> under <span class="b">Colour</span> when printing. Dye-sublimation card printers always print somewhat paler than a screen.</p>
+<h3>A barcode doesn't scan</h3>
+<p>Make it larger, keep it on a plain white area, and check its <span class="b">Type</span> suits your scanner: most scanners read Code 128; Data Matrix and PDF417 need a 2D scanner or a phone.</p>
+<h3>"Fit the face" found no face</h3>
+<p>Use a photo where the face is clear, facing the camera and not too small, or frame it by hand: double-click the photo, then drag and zoom.</p>
+<h3>A font looks different on another computer</h3>
+<p>Add the font through <span class="b">Add font…</span> or the <a href="#library">Library</a>. A design then keeps a copy of it.</p>
+<h3>"Windows protected your PC"</h3>
+<p>Choose <span class="b">More info → Run anyway</span>. Card Studio isn't code-signed, which is why Windows asks.</p>
+</section>
+
+</main>
+<script>
+(function () {
+  var sections = Array.prototype.slice.call(document.querySelectorAll("main section"));
+  var toc = document.getElementById("toc"), q = document.getElementById("q"), count = document.getElementById("count");
+  sections.forEach(function (s) {
+    var h = s.querySelector("h2");
+    var top = document.createElement("a"); top.href = "#"; top.className = "top"; top.textContent = "Back to top"; s.insertBefore(top, h);
+    var li = document.createElement("li"), a = document.createElement("a");
+    a.href = "#" + s.id; a.textContent = h.textContent; li.appendChild(a); toc.appendChild(li); s._li = li; s._a = a;
+    s._html = s.innerHTML;
+  });
+  function mark(s, words) {
+    s.innerHTML = s._html;
+    if (!words.length) return;
+    var walker = document.createTreeWalker(s, NodeFilter.SHOW_TEXT, null), nodes = [], n;
+    while ((n = walker.nextNode())) nodes.push(n);
+    var re = new RegExp("(" + words.map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("|") + ")", "gi");
+    nodes.forEach(function (t) {
+      if (!re.test(t.nodeValue)) return; re.lastIndex = 0;
+      var span = document.createElement("span"); span.innerHTML = t.nodeValue.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(re, "<mark>$1</mark>");
+      t.parentNode.replaceChild(span, t);
+    });
+  }
+  q.addEventListener("input", function () {
+    var words = q.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+    sections.forEach(function (s) {
+      var hit = words.every(function (w) { return s.textContent.toLowerCase().indexOf(w) >= 0; });
+      s.classList.toggle("hide", !hit); s._li.classList.toggle("hide", !hit); if (hit) shown++;
+      mark(s, hit ? words : []);
+    });
+    count.textContent = words.length ? (shown ? shown + " of " + sections.length + " topics" : "Nothing found. Try another word.") : "";
+  });
+  function current() {
+    var id = (location.hash || "#start").slice(1);
+    sections.forEach(function (s) { s._a.classList.toggle("on", s.id === id); });
+  }
+  window.addEventListener("hashchange", current); current();
+  document.addEventListener("keydown", function (e) { if (e.key === "/" && document.activeElement !== q) { e.preventDefault(); q.focus(); } });   // "/" = search the manual
+})();
+</script>
+</body>
+</html>
