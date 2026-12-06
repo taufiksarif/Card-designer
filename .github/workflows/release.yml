@@ -8,7 +8,7 @@ name: Build and release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "V*"]
   workflow_dispatch:
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
           path: dist/CardStudio.exe
 
       - name: Attach the exe to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/CardStudio.exe
