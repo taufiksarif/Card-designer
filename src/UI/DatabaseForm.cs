@@ -13,7 +13,7 @@ public class DatabaseForm : GlassForm
 {
     public readonly CardDatabase Db;
     readonly Action<IWin32Window, DataSource, Action<int, int>> print;
-    readonly DataGridView grid;
+    readonly SmoothGrid grid;
     readonly Caption summary, status;
     readonly TextBox search, name, employee, serial, from, to;
     readonly ChoiceBox dept, type, state;
@@ -94,11 +94,13 @@ public class DatabaseForm : GlassForm
         foreach (var t in new[] { search, name, employee, serial, from, to }) t.TextChanged += (s, e) => { if (!filling) { filterTimer.Stop(); filterTimer.Start(); } };
         foreach (var c in new[] { dept, type, state }) c.SelectedIndexChanged += (s, e) => { if (!filling) ApplyFilter(); };
         filterTimer.Tick += (s, e) => { filterTimer.Stop(); ApplyFilter(); };
+        DatePopup.Attach(from); DatePopup.Attach(to);   // a calendar opens on a click; typing a date works too
+        tips.SetToolTip(from, "Click for a calendar, or type a date"); tips.SetToolTip(to, "Click for a calendar, or type a date");
 
         // the table
         int top = y + 56, foot = ClientSize.Height - 54;
         var card = new SurfaceCard { Location = new Point(18, top), Size = new Size(ClientSize.Width - 36, foot - top), Shadow = false, Radius = 12, Padding = new Padding(6, 6, 6, 10), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-        grid = new DataGridView
+        grid = new SmoothGrid
         {
             Dock = DockStyle.Fill, VirtualMode = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
             AllowUserToOrderColumns = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = true,
@@ -152,17 +154,22 @@ public class DatabaseForm : GlassForm
             }
         };
         grid.DataError += (s, e) => e.ThrowException = false;
-        grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0 && e.ColumnIndex >= 0 && CardDatabase.Editable(e.ColumnIndex)) grid.BeginEdit(true); };
+        grid.CellDoubleClick += (s, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0 || !CardDatabase.Editable(e.ColumnIndex)) return;
+            if (e.ColumnIndex == DateColumn) PickDate(e.RowIndex); else grid.BeginEdit(true);
+        };
         grid.SelectionChanged += (s, e) => UpdateButtons();
         grid.KeyDown += (s, e) =>
         {
             if (e.KeyData == (Keys.Control | Keys.V) && !grid.IsCurrentCellInEditMode) { Paste(); e.Handled = true; }
             else if (e.KeyData == Keys.Delete && !grid.IsCurrentCellInEditMode) { ClearCells(); e.Handled = true; }
+            else if (e.KeyData is Keys.F4 or (Keys.Alt | Keys.Down) && grid.CurrentCell?.ColumnIndex == DateColumn && !grid.IsCurrentCellInEditMode) { PickDate(grid.CurrentCell.RowIndex); e.Handled = true; }
         };
         card.Controls.Add(grid);
         Controls.Add(card);
 
-        status = new Caption("No and Serial Number follow the row order. A card no longer used: set its Status to Void. Ctrl+V pastes cells copied from Excel; one value goes into every chosen row.",
+        status = new Caption("No and Serial Number follow the row order. A card no longer used: set its Status to Void. Ctrl+V pastes cells copied from Excel; one value goes into every chosen row. Double-click a date for a calendar.",
             Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, ClientSize.Height - 40), Size = new Size(1060, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         Controls.Add(status);
         var close = new FlatButton("Close") { Quiet = false, Size = new Size(96, 32), Location = new Point(ClientSize.Width - 120, ClientSize.Height - 46), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
@@ -351,6 +358,26 @@ public class DatabaseForm : GlassForm
         Changed($"{CardDatabase.Headers[column]} pasted into {rows.Count} row{(rows.Count == 1 ? "" : "s")}.");
     }
 
+    const int DateColumn = 7;
+
+    /// <summary>A calendar under a row's date cell; the day chosen goes into every chosen row that includes it (or
+    /// that row alone). Public for tests.</summary>
+    public void PickDate(int shownRow)
+    {
+        if (shownRow < 0 || shownRow >= shown.Count) return;
+        int at = shown[shownRow];
+        var rows = Chosen();
+        if (!rows.Contains(at)) rows = new List<int> { at };
+        var cell = grid.GetCellDisplayRectangle(DateColumn, shownRow, false);
+        DatePopup.Show(grid, CardDatabase.DateOf(Db.Rows[at].Date), day =>
+        {
+            foreach (var i in rows) Db.SetCell(i, DateColumn, day?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "");
+            grid.Invalidate();
+            Changed(rows.Count == 1 ? $"Row {at + 1}: date {(day == null ? "cleared" : "set to " + day.Value.ToShortDateString())}."
+                : $"Date {(day == null ? "cleared" : "set to " + day.Value.ToShortDateString())} on {rows.Count} rows.");
+        }, cell);
+    }
+
     /// <summary>Delete clears the chosen cell (in an editable column) of the chosen rows.</summary>
     void ClearCells()
     {
@@ -500,6 +527,23 @@ public class DatabaseForm : GlassForm
     }
 }
 
+/// <summary>
+/// A table that draws each change into a buffer and shows it in one go. A plain DataGridView paints its background
+/// and then each row straight onto the screen, so scrolling (the wheel, the arrow keys, dragging the scroll bar)
+/// flickers; the window's own off-screen drawing (<see cref="GlassForm"/>) is only on briefly after a click or key.
+/// </summary>
+public class SmoothGrid : DataGridView
+{
+    public SmoothGrid()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+
+    /// <summary>Draws off screen (tests).</summary>
+    public bool Buffered => DoubleBuffered && GetStyle(ControlStyles.OptimizedDoubleBuffer);
+}
+
 /// <summary>Adds rows at the end of the database: how many, and the values they share (names are typed in after).</summary>
 public class AddRowsForm : GlassForm
 {
@@ -567,6 +611,7 @@ public class AddRowsForm : GlassForm
         y += 54;
         Controls.Add(new Caption("date", Theme.Small, Caption.Kind.Muted).At(24, y));
         date = new TextBox { Location = new Point(24, y + 17), Width = 130, BorderStyle = BorderStyle.FixedSingle, Text = DateTime.Today.ToShortDateString() };
+        DatePopup.Attach(date);
         Controls.Add(date);
         Controls.Add(new Caption("No and Serial Number follow on from the last row.", Theme.Small, Caption.Kind.Muted).At(164, y + 21));
 

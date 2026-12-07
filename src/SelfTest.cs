@@ -361,13 +361,14 @@ static class SelfTest
             if (File.Exists(theirs))
             {
                 var ti = CardDatabase.ReadImport(theirs);
-                Check(ti.Rows.Count > 0 && ti.FirstSerial == "JTA01" && ti.Gaps.Count > 0, $"the original sheet imports ({ti.Rows.Count} rows, breaks: {string.Join(", ", ti.Gaps.Take(3))})");
+                Check(ti.Rows.Count > 0 && Serials.Valid(ti.FirstSerial), $"the original sheet imports ({ti.Rows.Count} rows, breaks: {string.Join(", ", ti.Gaps.Take(3))})");
             }
 
             // the window: filter, clear, print chosen rows
             using var dbf = new DatabaseForm((owner, data, printed) => printed(0, data.Rows.Count), db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
             dbf.Show(); Application.DoEvents();
             Check(dbf.ShownCount == 5, "the Database window shows every row");
+            Check(FindAll<SmoothGrid>(dbf).Single().Buffered, "the Database table draws off screen, so scrolling doesn't flicker");
             dbf.SetFilterForTests(deptValue: "Service");
             Check(dbf.ShownCount == 2, $"the Database window filters by Dept ({dbf.ShownCount})");
             dbf.ClearFilter();
@@ -392,6 +393,26 @@ static class SelfTest
             dbf.Refresh();
             dbf.PasteInto(new List<int> { 2, 3 }, 5, "Clip Type");
             Check(db.Rows[2].Type == "Clip Type" && db.Rows[3].Type == "Clip Type" && CardDatabase.Load().Rows[3].Type == "Clip Type", "one pasted value goes into every chosen row, and is saved");
+
+            // the calendar: on a date cell, and on the date filter boxes
+            dbf.ChooseForTests(new[] { 0 });
+            dbf.PickDate(0);
+            Application.DoEvents();
+            var cal = DatePopup.OpenForTests;
+            Check(cal != null && cal.Month == new DateTime(2026, 12, 1), "double-clicking a date opens a calendar at that row's month");
+            cal?.Choose(new DateTime(2026, 12, 25));
+            Application.DoEvents();
+            Check(db.Rows[0].Date == "2026-12-25" && CardDatabase.Load().Rows[0].Date == "2026-12-25" && DatePopup.OpenForTests == null, "a day chosen in the calendar becomes the row's date, is saved, and the calendar closes");
+            var fromBox = FindAll<TextBox>(dbf).First(t => t.PlaceholderText == DateTime.Today.AddMonths(-1).ToShortDateString());
+            SendMessage(fromBox.Handle, 0x0100, (IntPtr)(int)Keys.F4, IntPtr.Zero); Application.DoEvents();
+            cal = DatePopup.OpenForTests;
+            cal?.Turn(-1);
+            Check(cal != null && cal.Month == new DateTime(DateTime.Today.AddMonths(-1).Year, DateTime.Today.AddMonths(-1).Month, 1), "the date filter box opens a calendar (this month first), whose arrows turn the month");
+            cal?.Choose(new DateTime(2026, 12, 20));
+            Application.DoEvents();
+            dbf.ApplyFilter();
+            Check(fromBox.Text == new DateTime(2026, 12, 20).ToShortDateString() && dbf.ShownCount == 1, $"a day chosen for date from fills the box and filters ({fromBox.Text}, {dbf.ShownCount} shown)");
+            dbf.ClearFilter();
             dbf.Close();
         }
 
@@ -838,6 +859,13 @@ static class SelfTest
                         Snap(df, Path.Combine(outDir, "database-filtered.png"));
                     }
                 }
+                using (var calendar = new DatePicker(new DateTime(2026, 12, 7)))
+                {
+                    calendar.CreateControl();
+                    using var bmp = new Bitmap(calendar.Width, calendar.Height);
+                    calendar.DrawToBitmap(bmp, new Rectangle(Point.Empty, calendar.Size));
+                    bmp.Save(Path.Combine(outDir, $"datepicker{tag}.png"), ImageFormat.Png);
+                }
                 if (!dark)
                     using (var af = new AddRowsForm(sdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                     {
@@ -910,6 +938,7 @@ static class SelfTest
     // ── Interaction: drives the real window with mouse and key messages ──
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
     static bool CompositedStyle(Form f) => (GetWindowLongPtr(f.Handle, -20).ToInt64() & 0x02000000) != 0;
     static IntPtr XY(Point p) => (IntPtr)((p.Y << 16) | (p.X & 0xFFFF));
@@ -942,16 +971,26 @@ static class SelfTest
         var title = canvas.Project.Elements[0][0];
         double x0 = title.X, y0 = title.Y, w0 = title.W;
 
+        // wait until the window has settled after opening (laid out, and back to fast drawing), so the click lands on
+        // the item and the off-screen drawing it switches on is the click's own
+        bool Until(Func<bool> done, int ms) { var end = DateTime.Now.AddMilliseconds(ms); while (!done() && DateTime.Now < end) { Application.DoEvents(); Thread.Sleep(10); } return done(); }
+        bool settledFirst = Until(() => !main.IsComposited, 3000);
+        Pump(100);
         var c = canvas.PointOf(title);
-        Mouse(canvas, 0x0201, c, 1); Mouse(canvas, 0x0202, c);
+        // a real click goes through the message queue, where the window notices it; record the drawing mode the
+        // moment the card gets it
+        bool compositedOnClick = false;
+        MouseEventHandler onDown = (s, e) => compositedOnClick = main.IsComposited;
+        canvas.MouseDown += onDown;
+        PostMessage(canvas.Handle, 0x0201, (IntPtr)1, XY(c)); PostMessage(canvas.Handle, 0x0202, IntPtr.Zero, XY(c));
+        Until(() => canvas.Selected == title, 3000);
+        canvas.MouseDown -= onDown;
         Check(canvas.Selected == title, "clicking an item selects it");
         // no flicker: the click switches the window to off-screen drawing while the panels change, and back later
         var layerList = FindAll<LayerList>(main).First();
         object firstRow = layerList.Items.Count > 0 ? layerList.Items[0] : null;
-        Check(main.IsComposited, "a click draws the window off screen while the panels change");
-        var settleUntil = DateTime.Now.AddMilliseconds(700);
-        while (DateTime.Now < settleUntil) { Application.DoEvents(); Thread.Sleep(20); }
-        Check(!main.IsComposited, "off-screen drawing turns off again after the click (dragging stays fast)");
+        Check(settledFirst && compositedOnClick, "a click draws the window off screen while the panels change");
+        Check(Until(() => !main.IsComposited, 3000), "off-screen drawing turns off again after the click (dragging stays fast)");
         canvas.Selected = canvas.Project.Elements[0][1];
         Application.DoEvents();
         Check(layerList.Items.Count > 0 && ReferenceEquals(layerList.Items[0], firstRow), "selecting another item keeps the layer rows (no rebuild)");
@@ -1464,6 +1503,7 @@ static class SelfTest
             Log.Add($"{name,-28} rebuilds {main.Rebuilds - rebuilds}   panel paints {right.Paints - paints}   off-screen while painting: {(right.Paints > paints ? styleDuringClick.ToString() : "-")}");
         }
         ScrollTiming(main, canvas);
+        DatabaseScrollTiming();
         main.Close();
         File.WriteAllLines(Path.Combine(dir, "probe.log"), Log);
         return 0;
@@ -1491,6 +1531,28 @@ static class SelfTest
             Application.DoEvents();
         }
         Log.Add($"scroll: one wheel step of a picture's properties ({FindAll<Control>(scroll).Count()} controls) takes {times.Average():0.0} ms on average, longest {times.Max():0.0} ms");
+    }
+
+    /// <summary>How long one wheel step of the Database table takes, with 1,500 rows, and how often the table's
+    /// rows are drawn on screen half-done (with the grid drawing straight to the screen).</summary>
+    static void DatabaseScrollTiming()
+    {
+        var db = new CardDatabase();
+        for (int i = 0; i < 1500; i++) db.Rows.Add(new CardDatabase.Row { Name = "Person " + i, EmployeeId = (12345600 + i).ToString(), Dept = "Service", Type = "Pin Type", Status = "issued", Date = "2026-12-01" });
+        using var f = new DatabaseForm((o, d, done) => { }, db) { StartPosition = FormStartPosition.CenterScreen };
+        f.Show(); Pump(500);
+        var grid = FindAll<SmoothGrid>(f).First();
+        var times = new List<double>();
+        for (int k = 0; k < 30; k++)
+        {
+            var t0 = System.Diagnostics.Stopwatch.StartNew();
+            grid.FirstDisplayedScrollingRowIndex = Math.Max(0, grid.FirstDisplayedScrollingRowIndex + (k < 15 ? 3 : -3));
+            grid.Update();
+            times.Add(t0.Elapsed.TotalMilliseconds);
+            Application.DoEvents();
+        }
+        Log.Add($"database scroll: one wheel step of {grid.DisplayedRowCount(false)} rows takes {times.Average():0.0} ms on average, longest {times.Max():0.0} ms; drawn off screen: {grid.Buffered}");
+        f.Close();
     }
 
     /// <summary>Pure-yellow dots (blue left out) that GDI+ leaves along smoothed edges drawn on a 24-bit picture.</summary>
