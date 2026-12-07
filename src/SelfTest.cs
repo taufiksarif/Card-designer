@@ -371,7 +371,7 @@ static class SelfTest
             }
 
             // the window: filter, clear, print chosen rows
-            using var dbf = new DatabaseForm((owner, data, printed) => printed(0, data.Rows.Count), db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+            using var dbf = new DatabaseForm((owner, data, printed) => printed(Enumerable.Range(0, data.Rows.Count).ToList()), db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
             dbf.Show(); Application.DoEvents();
             Check(dbf.ShownCount == 5, "the Database window shows every row");
             Check(FindAll<SmoothGrid>(dbf).Single().Buffered, "the Database table draws off screen, so scrolling doesn't flicker");
@@ -380,7 +380,7 @@ static class SelfTest
             dbf.ClearFilter();
             Check(dbf.ShownCount == 5, "Clear filter shows every row again");
             bool savedWhilePrinting = false;
-            using (var early = new DatabaseForm((o, d, done) => { done(0, 1); savedWhilePrinting = CardDatabase.Load().Rows[4].Status == "issued"; }, db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            using (var early = new DatabaseForm((o, d, done) => { done(new[] { 0 }); savedWhilePrinting = CardDatabase.Load().Rows[4].Status == "issued"; }, db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
             {
                 db.Rows[4].Status = "created"; db.Save();
                 early.PrintRows(new List<int> { 4 });
@@ -820,12 +820,13 @@ static class SelfTest
                 Snap(pw, Path.Combine(outDir, $"printing{tag}.png"));
                 busy = false; pw.Close();
             }
-            using (var ask = new PrintResultForm(50, 24, true, i => Numbering.At("JTG001", i)) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            using (var ask = new PrintResultForm(50, 24, true, i => Numbering.At("JTG001", i), "The card number moves on past the cards that printed correctly. The rest stay in the print dialog, ready to print again.") { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
             {
                 ask.Show(); Application.DoEvents();
                 var someButton = FindAll<FlatButton>(ask).First(bt => bt.Text.StartsWith("Some"));
                 typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(someButton, new object[] { EventArgs.Empty });
                 Application.DoEvents();
+                ask.UntickForTests(2); Application.DoEvents();
                 Snap(ask, Path.Combine(outDir, $"printed-some{tag}.png"));
             }
             // the library
@@ -925,6 +926,17 @@ static class SelfTest
                     Application.DoEvents();
                     Snap(print, Path.Combine(outDir, "print-database.png"));
                     print.SetData(null);
+                    // a run where cards 2 and 5 misprinted: just those two, ready to print again
+                    var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                    FindAll<NumericUpDown>(print).First(n => n.Maximum == Numbering.MaxQuantity).Value = 2;
+                    typeof(PrintForm).GetField("pick", flags).SetValue(print, new[] { 1, 4 });
+                    typeof(PrintForm).GetField("resumeNote", flags).SetValue(print, "8 of 10 cards printed. 2 to print again (JTG002, JTG005): load cards or change the ribbon, then print.");
+                    shownBefore = print.PreviewsShown;
+                    Call(print, "UpdateDialog");
+                    dataWait = DateTime.Now.AddSeconds(8);
+                    while (DateTime.Now < dataWait && print.PreviewsShown == shownBefore) { Application.DoEvents(); Thread.Sleep(20); }
+                    Application.DoEvents();
+                    Snap(print, Path.Combine(outDir, "print-again.png"));
                 }
                 var installed = CardPrinter.InstalledPrinters();
                 if (installed.Count > 0)
@@ -1261,7 +1273,7 @@ static class SelfTest
         Check(onText && onDesign, "F1 opens the manual at the topic for the selected item (text) or the design");
 
         // "Did the cards print correctly?" can't be closed without an answer (Alt+F4 would count as none printed)
-        using (var ask = new PrintResultForm(5, 5, false, i => "") { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+        using (var ask = new PrintResultForm(5, 5, false, i => "", "") { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
         {
             ask.Show(); Application.DoEvents();
             ask.Close(); Application.DoEvents();
@@ -1269,7 +1281,15 @@ static class SelfTest
             var allButton = FindAll<FlatButton>(ask).First(bt => bt.Text.StartsWith("All"));
             typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(allButton, new object[] { EventArgs.Empty });
             Application.DoEvents();
-            Check(stays && (ask.IsDisposed || !ask.Visible) && ask.Good == 5, "the after-printing question stays open until it is answered");
+            Check(stays && (ask.IsDisposed || !ask.Visible) && ask.Good.SequenceEqual(Enumerable.Range(0, 5)), "the after-printing question stays open until it is answered");
+        }
+        // "Some printed…": any cards can be unticked, not only the last ones
+        using (var ask = new PrintResultForm(5, 5, false, i => Numbering.At("JTG001", i), "") { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+        {
+            ask.Show(); Application.DoEvents();
+            ask.UntickForTests(1); ask.UntickForTests(3);
+            ask.OkForTests(); Application.DoEvents();
+            Check(ask.Good.SequenceEqual(new[] { 0, 2, 4 }), $"unticking cards 2 and 4 in the after-printing list leaves the others as printed ({string.Join(",", ask.Good)})");
         }
 
         // a run that only partly printed: the number moves on past the good cards, and the rest stay ready to print
@@ -1292,7 +1312,7 @@ static class SelfTest
                       && FindAll<Caption>(pf).Any(c => c.Text.StartsWith("3 of 5 cards printed")),
                     $"after 3 of 5 cards printed, the dialog holds the 2 left, from JTG004 (next {settings.NextCardNumber})");
                 Check(F1(pf) && Manual.OpenedForTests == "resume", "F1 in the print dialog of a run being continued opens Stopping and continuing");
-                Check(hist.Count == historyBefore + 1 && hist[^1].Result == "3 of 5 printed correctly, 2 to print", "the print history says how much of the run printed: " + (hist.Count > 0 ? hist[^1].Result : ""));
+                Check(hist.Count == historyBefore + 1 && hist[0].Result.StartsWith("3 of 5 printed correctly, 2 to print"), "the print history says how much of the run printed: " + (hist.Count > 0 ? hist[0].Result : ""));
 
                 // reprint an old card: the next number stays where the run got to
                 PrintResultForm.AnswerForTests = sent => sent;
@@ -1304,6 +1324,28 @@ static class SelfTest
                 Check(settings.NextCardNumber == "JTG004", $"reprinting JTG002 doesn't send the next number back (next {settings.NextCardNumber})");
                 if (!pf.IsDisposed) pf.Close();
             }
+            // a misprint in the middle of a run: just the bad cards stay, and the number moves on past the last good one
+            PrintResultForm.AnswerForTests = null;
+            PrintResultForm.FailedForTests = sent => new[] { 2, 6 };   // cards 3 and 7 of 10 came out wrong
+            settings.NextCardNumber = "JTG020";
+            using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                pf.Show(); Application.DoEvents();
+                FindAll<TextBox>(pf).First(t => t.MaxLength == 40).Text = "JTG020";
+                FindAll<NumericUpDown>(pf).First(n => n.Maximum == Numbering.MaxQuantity).Value = 10;
+                Application.DoEvents();
+                Call(pf, "PrintCards"); Application.DoEvents();
+                var picked = (int[])typeof(PrintForm).GetField("pick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(pf);
+                Check(!pf.IsDisposed && settings.NextCardNumber == "JTG030" && picked != null && picked.SequenceEqual(new[] { 2, 6 })
+                      && FindAll<Caption>(pf).Any(c => c.Text.Contains("JTG022") && c.Text.Contains("JTG026")),
+                    $"after cards 3 and 7 of 10 misprinted, the dialog holds just JTG022 and JTG026 (next {settings.NextCardNumber})");
+                PrintResultForm.FailedForTests = sent => Array.Empty<int>();
+                Call(pf, "PrintCards"); Application.DoEvents();
+                Check(pf.IsDisposed || !pf.Visible, "printing the two misprinted cards again finishes the run");
+                Check(settings.NextCardNumber == "JTG030" && PrintHistory.Load()[0].First == "JTG022" && PrintHistory.Load()[0].Last == "JTG026",
+                    $"the reprint is JTG022 and JTG026 and the next number stays JTG030 ({PrintHistory.Load()[0].First} → {PrintHistory.Load()[0].Last}, next {settings.NextCardNumber})");
+            }
+            PrintResultForm.FailedForTests = null;
             // the card database: chosen rows print through the print dialog; the ones that printed correctly are marked issued
             {
                 var cdb = new CardDatabase();
@@ -1316,7 +1358,7 @@ static class SelfTest
                 using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
                     pf.SetData(rows);
-                    pf.RowsPrinted += (d, first, n) => { if (d == rows) { firstGood = first; goodCount = n; cdb.MarkIssued(Enumerable.Range(first, n), DateTime.Today); } };
+                    pf.RowsPrinted += (d, done) => { if (d == rows) { firstGood = done.Count > 0 ? done[0] : -1; goodCount = done.Count; cdb.MarkIssued(done, DateTime.Today); } };
                     pf.Show(); Application.DoEvents();
                     FindAll<TextBox>(pf).First(t => t.MaxLength == 40).Text = "JTG010";
                     Application.DoEvents();
@@ -1328,6 +1370,28 @@ static class SelfTest
                     $"a database run prints the rows' serials and leaves the card counter alone (history {dbRun.First} → {dbRun.Last}, next {settings.NextCardNumber})");
                 Check(firstGood == 0 && goodCount == 2 && cdb.Rows[0].Status == "issued" && cdb.Rows[1].Status == "issued" && cdb.Rows[2].Status == "created",
                     $"printing database rows marks only the cards that printed correctly as issued ({goodCount} from row {firstGood + 1})");
+                // a misprint in the middle of database rows: only the good rows are issued, the bad ones print again
+                var cdb2 = new CardDatabase();
+                cdb2.Add(5, new CardDatabase.Row { Dept = "Service", Status = "created" });
+                var rows5 = cdb2.ToDataSource(new[] { 0, 1, 2, 3, 4 });
+                var issuedRuns = new List<List<int>>();
+                PrintResultForm.AnswerForTests = null;
+                PrintResultForm.FailedForTests = sent => sent == 5 ? new[] { 1, 3 } : Array.Empty<int>();
+                using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                {
+                    pf.SetData(rows5);
+                    pf.RowsPrinted += (d, done) => { issuedRuns.Add(done.ToList()); cdb2.MarkIssued(done, DateTime.Today); };
+                    pf.Show(); Application.DoEvents();
+                    Call(pf, "PrintCards"); Application.DoEvents();
+                    bool stillOpen = !pf.IsDisposed && pf.Visible;
+                    Call(pf, "PrintCards"); Application.DoEvents();
+                    var again = PrintHistory.Load()[0];
+                    Check(stillOpen && issuedRuns.Count == 2 && issuedRuns[0].SequenceEqual(new[] { 0, 2, 4 }) && issuedRuns[1].SequenceEqual(new[] { 1, 3 })
+                          && again.First == cdb2.SerialAt(1) && again.Last == cdb2.SerialAt(3) && cdb2.Rows.All(r => r.Status == "issued"),
+                        $"database rows 2 and 4 misprinted: rows 1, 3, 5 are issued, then 2 and 4 print again ({string.Join(" / ", issuedRuns.Select(r => string.Join(",", r)))}; {again.First} → {again.Last})");
+                    if (!pf.IsDisposed) pf.Close();
+                }
+                PrintResultForm.FailedForTests = null;
                 using var dbf = new DatabaseForm((o, d, done) => { }, cdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
                 dbf.Show(); Application.DoEvents();
                 Check(F1(dbf) && Manual.OpenedForTests == "database", "F1 in the Database window opens Card database");

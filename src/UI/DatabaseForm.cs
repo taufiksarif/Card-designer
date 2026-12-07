@@ -12,7 +12,7 @@ namespace CardStudio.UI;
 public class DatabaseForm : GlassForm
 {
     public readonly CardDatabase Db;
-    readonly Action<IWin32Window, DataSource, Action<int, int>> print;
+    readonly Action<IWin32Window, DataSource, Action<IReadOnlyList<int>>> print;
     readonly SmoothGrid grid;
     readonly Caption summary, status;
     readonly TextBox search, name, employee, serial, from, to;
@@ -26,7 +26,7 @@ public class DatabaseForm : GlassForm
 
     /// <param name="print">Opens the print dialog with rows to print; the callback gets the first row (0-based, in
     /// the rows given) and how many from there printed correctly.</param>
-    public DatabaseForm(Action<IWin32Window, DataSource, Action<int, int>> print, CardDatabase db = null)
+    public DatabaseForm(Action<IWin32Window, DataSource, Action<IReadOnlyList<int>>> print, CardDatabase db = null)
     {
         this.print = print;
         Db = db ?? CardDatabase.Load();
@@ -504,15 +504,15 @@ public class DatabaseForm : GlassForm
     public void PrintRows(List<int> positions)
     {
         int marked = 0;
-        print(this, Db.ToDataSource(positions), (first, count) =>
+        print(this, Db.ToDataSource(positions), rows =>
         {
-            var done = positions.Skip(first).Take(count).ToList();
+            var done = rows.Where(r => r >= 0 && r < positions.Count).Select(r => positions[r]).ToList();
             Db.MarkIssued(done, DateTime.Today);
             marked += done.Count;
             // saved at once, while the print dialog is still open: a crash (a printer driver can take the program
             // down) or a run continued later must not lose which cards were printed
             try { Db.Save(); }
-            catch (Exception ex) { Msg.Error(this, $"The cards printed, but the database could not be saved: {ex.Message}\n\nMark them {Db.Spelling(6, "issued")} by hand: {Db.SerialAt(done[0])}{(done.Count > 1 ? " → " + Db.SerialAt(done[^1]) : "")}."); }
+            catch (Exception ex) { Msg.Error(this, $"The cards printed, but the database could not be saved: {ex.Message}\n\nMark them {Db.Spelling(6, "issued")} by hand: {string.Join(", ", done.Take(8).Select(Db.SerialAt))}{(done.Count > 8 ? $" and {done.Count - 8} more" : "")}."); }
         });
         if (marked == 0) return;
         Refill();

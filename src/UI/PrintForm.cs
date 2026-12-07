@@ -25,6 +25,11 @@ public class PrintForm : GlassForm
     readonly Caption printerNote;
     const string AskEachTime = "Ask each time (Windows print dialog)";
     DataSource data;
+    /// <summary>After a run in which cards here and there didn't print (card 3 and card 7 of 10): just those cards,
+    /// as places after the card number and first row shown, to print again. Null: the run is the number and
+    /// quantity (or rows) shown.</summary>
+    int[] pick;
+    FlatButton lessButton, moreButton;
     readonly NumBox fromRow, toRow;
     readonly Caption dataInfo;
     readonly FlatButton clearData;
@@ -64,6 +69,7 @@ public class PrintForm : GlassForm
         less.Click += (s, e) => quantity.Value = Math.Max(quantity.Minimum, quantity.Value - 1);
         more.Click += (s, e) => quantity.Value = Math.Min(quantity.Maximum, quantity.Value + 1);
         Controls.AddRange(new Control[] { less, quantity, more });
+        lessButton = less; moreButton = more;
         Controls.Add(new Caption($"Cards are numbered in sequence (up to {Numbering.MaxQuantity}).", Theme.Small, Caption.Kind.Muted) { AutoSize = false, Size = new Size(150, 34), Location = new Point(240, y + 48) });
 
         // Each group of choices sits in its own panel, so the two groups pick independently.
@@ -192,14 +198,17 @@ public class PrintForm : GlassForm
     }
 
     /// <param name="Data">With a spreadsheet: card i shows row FirstRow + i (0-based).</param>
-    public record Options(string Start, int Quantity, int[] Sides, CardRenderer.ColorMode Color, DataSource Data = null, int FirstRow = 0)
+    /// <param name="Pick">Only these cards: card i is the one Pick[i] places after Start (and FirstRow).</param>
+    public record Options(string Start, int Quantity, int[] Sides, CardRenderer.ColorMode Color, DataSource Data = null, int FirstRow = 0, int[] Pick = null)
     {
-        public int RowOf(int card) => FirstRow + card;
+        /// <summary>Card i's place after the first card number and row.</summary>
+        public int Place(int card) => Pick != null && card >= 0 && card < Pick.Length ? Pick[card] : card;
+        public int RowOf(int card) => FirstRow + Place(card);
         /// <summary>The cards take their numbers from the spreadsheet (the card database's serials), not the counter.</summary>
         public bool NumbersFromData => Data?.CardNumberColumn != null;
         /// <summary>Card i's number: its row's serial, the counter's number (<paramref name="counter"/>), or "".</summary>
         public string CardNo(int card, bool counter) =>
-            NumbersFromData ? Data.Value(RowOf(card), Data.CardNumberColumn) ?? "" : counter ? Numbering.At(Start, card) : "";
+            NumbersFromData ? Data.Value(RowOf(card), Data.CardNumberColumn) ?? "" : counter ? Numbering.At(Start, Place(card)) : "";
         /// <summary>What the "which cards printed correctly?" question and the progress window call card i.</summary>
         public string Label(int card, bool counter)
         {
@@ -208,12 +217,12 @@ public class PrintForm : GlassForm
                 var name = Data.Value(RowOf(card), "Name");
                 return CardNo(card, false) + (string.IsNullOrWhiteSpace(name) ? "" : " · " + name);
             }
-            return counter ? Numbering.At(Start, card) : Data != null ? $"row {RowOf(card) + 1}" : "";
+            return counter ? Numbering.At(Start, Place(card)) : Data != null ? $"row {RowOf(card) + 1}" : "";
         }
     }
-    Options Current() => new(number.Text.Trim(), data != null ? (int)(toRow.Value - fromRow.Value + 1) : (int)quantity.Value, frontOnly.Checked ? new[] { 0 } : new[] { 0, 1 },
+    Options Current() => new(number.Text.Trim(), pick?.Length ?? (data != null ? (int)(toRow.Value - fromRow.Value + 1) : (int)quantity.Value), frontOnly.Checked ? new[] { 0 } : new[] { 0, 1 },
         extra.Checked ? CardRenderer.ColorMode.Extra : standard.Checked ? CardRenderer.ColorMode.Standard : CardRenderer.ColorMode.Vivid,
-        data, data != null ? (int)fromRow.Value - 1 : 0);
+        data, data != null ? (int)fromRow.Value - 1 : 0, pick);
 
     // ── Data merge ──
 
@@ -230,6 +239,7 @@ public class PrintForm : GlassForm
     public void SetData(DataSource source)
     {
         data = source;
+        pick = null; resumeNote = null;
         quantity.Enabled = source == null;
         fromRow.Enabled = toRow.Enabled = clearData.Enabled = source != null;
         if (source != null)
@@ -307,7 +317,8 @@ public class PrintForm : GlassForm
         string first = showsNumber && blocking.Count == 0 ? o.CardNo(0, numbered) : "", last = showsNumber && blocking.Count == 0 ? o.CardNo(o.Quantity - 1, numbered) : "";
         summary.Text = $"{o.Quantity} card{(o.Quantity == 1 ? "" : "s")} · {(o.Sides.Length == 1 ? "front only" : "front and back")}" +
                        (first != "" ? $" · {first}{(o.Quantity > 1 ? $" → {last}" : "")}" : "");
-        if (o.Data != null) summary.Text += $" · rows {o.FirstRow + 1}–{o.FirstRow + o.Quantity} of {Path.GetFileName(o.Data.Path)}";
+        if (o.Pick != null) summary.Text = $"{o.Quantity} cards to print again · {(o.Sides.Length == 1 ? "front only" : "front and back")} · " + string.Join(", ", Enumerable.Range(0, Math.Min(o.Quantity, 6)).Select(i => o.CardNo(i, numbered) is { Length: > 0 } n ? n : $"card {o.Place(i) + 1}")) + (o.Quantity > 6 ? " …" : "");
+        else if (o.Data != null) summary.Text += $" · rows {o.FirstRow + 1}–{o.FirstRow + o.Quantity} of {Path.GetFileName(o.Data.Path)}";
         readinessTitle.Text = $"{project.Width:0.##} × {project.Height:0.##} mm card";
         readinessText.Text = blocking.Count > 0 ? string.Join(" · ", blocking) : warnings.Count > 0 ? "Review: " + string.Join(" · ", warnings) : "Ready to print.";
         if (resumeNote != null && blocking.Count == 0) { readinessTitle.Text = "Continue the run"; readinessText.Text = resumeNote; }
@@ -316,9 +327,12 @@ public class PrintForm : GlassForm
         readinessIssues = issues; readiness.Invalidate();
         readinessTitle.ForeColor = readinessText.ForeColor = issues ? Theme.WarnText : Theme.Accent;
         number.BackColor = numbered && Numbering.Parse(o.Start) == null ? (Theme.Dark ? Color.FromArgb(0x4a, 0x1f, 0x1f) : Color.FromArgb(0xff, 0xe1, 0xde)) : Theme.Input;
-        number.Enabled = !o.NumbersFromData;
+        number.Enabled = !o.NumbersFromData && pick == null;
+        quantity.Enabled = lessButton.Enabled = moreButton.Enabled = data == null && pick == null;
+        fromRow.Enabled = toRow.Enabled = data != null && pick == null;
         numberHint.Text = o.NumbersFromData ? "Each card shows its row's Serial Number from the database."
             : !numbered ? "This design has no card number, so the number is not used."
+            : pick != null ? "Only the cards to print again; the next number stays."
             : Numbering.Parse(o.Start) != null ? $"Next after this print: {Numbering.At(o.Start, o.Quantity)}" : "Use letters followed by digits, e.g. JTG001";
         numberHint.ForeColor = numbered && Numbering.Parse(o.Start) == null ? Theme.Danger : Theme.Muted;
         printButton.Enabled = blocking.Count == 0;
@@ -511,7 +525,7 @@ public class PrintForm : GlassForm
 
     /// <summary>After a run from a spreadsheet: the spreadsheet, the first row (0-based) and how many rows from there
     /// printed correctly (the card database marks them issued).</summary>
-    public event Action<DataSource, int, int> RowsPrinted;
+    public event Action<DataSource, IReadOnlyList<int>> RowsPrinted;
 
     /// <summary>Shown in the readiness box after a run that didn't fully print: the rest is ready to print.</summary>
     string resumeNote;
@@ -535,21 +549,20 @@ public class PrintForm : GlassForm
         bool stopped = outcome == CardPrinter.Result.Stopped;
         int sent = stopped ? control.CardsSent : o.Quantity;
 
-        // which cards printed correctly: the number moves on past them, and the rest stay here, ready to print
+        // which cards printed correctly (anywhere in the run): the number moves on past the last of them, rows from the
+        // card database are marked issued, and the cards that didn't print stay here, ready to print again
         bool ask = numbered || o.Data != null || stopped;
-        int good = ask ? PrintResultForm.Ask(this, o.Quantity, sent, stopped, i => labels[i]) : sent;
-        int left = o.Quantity - good;
-        if (o.Data != null && good > 0) RowsPrinted?.Invoke(o.Data, o.FirstRow, good);
-        if (numbered && good > 0)
-        {
-            string nextRaw = Numbering.RawAt(o.Start, good);
-            number.Text = nextRaw;
-            settings.NextCardNumber = Numbering.Furthest(settings.NextCardNumber, nextRaw);   // a reprint never moves it back
-        }
+        var good = ask ? PrintResultForm.Ask(this, o.Quantity, sent, stopped, i => labels[i], Footnote(o, numbered)) : Enumerable.Range(0, sent).ToList();
+        var goodSet = good.ToHashSet();
+        var again = Enumerable.Range(0, o.Quantity).Where(i => !goodSet.Contains(i)).ToList();   // not good, or never sent
+        int left = again.Count;
+        if (o.Data != null && good.Count > 0) RowsPrinted?.Invoke(o.Data, good.Select(o.RowOf).ToList());
+        if (numbered && good.Count > 0)
+            settings.NextCardNumber = Numbering.Furthest(settings.NextCardNumber, Numbering.RawAt(o.Start, o.Place(good.Max()) + 1));   // a reprint never moves it back
         string result = !ask ? "printed"
-            : good == o.Quantity ? "printed correctly"
-            : good == 0 ? "to be printed again"
-            : $"{good} of {o.Quantity} printed correctly, {left} to print";
+            : good.Count == o.Quantity ? "printed correctly"
+            : good.Count == 0 ? "to be printed again"
+            : $"{good.Count} of {o.Quantity} printed correctly, {left} to print" + (again.Count <= 6 ? $" ({string.Join(", ", again.Select(i => labels[i] != "" ? labels[i] : $"card {i + 1}"))})" : "");
         if (failed) result = "failed part-way: " + result;
 
         // the print history: which cards went to which printer, and when
@@ -559,27 +572,53 @@ public class PrintForm : GlassForm
             First = (numbered || o.NumbersFromData) && sent > 0 ? numbers[0] : "", Last = (numbered || o.NumbersFromData) && sent > 0 ? numbers[sent - 1] : "",
             Quantity = sent, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
             Printer = settings.ThisPc.Printer == "" ? "chosen in the Windows dialog" : settings.ThisPc.Printer, Computer = Environment.MachineName,
-            DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.FirstRow + 1 : 0, Result = result,
+            DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.RowOf(0) + 1 : 0, Result = result,
         });
         settings.Save();
-        if (left == 0) { DialogResult = DialogResult.OK; Close(); return; }
+        if (left == 0) { pick = null; DialogResult = DialogResult.OK; Close(); return; }
 
-        // continue the run: the dialog now holds the cards that are left
-        if (good > 0)
+        // continue the run: the dialog now holds exactly the cards that are left
+        var places = again.Select(o.Place).ToArray();   // after the card number and first row shown now
+        bool inOrder = places.Zip(places.Skip(1)).All(p => p.Second == p.First + 1);
+        if (inOrder)
         {
-            if (o.Data != null) fromRow.Value = Math.Min(fromRow.Maximum, o.FirstRow + good + 1);
+            // one block (the usual case: the run stopped, or the end didn't print): the number and rows move to it
+            pick = null;
+            if (numbered) number.Text = Numbering.RawAt(o.Start, places[0]);
+            if (o.Data != null)
+            {
+                toRow.Value = toRow.Maximum;
+                fromRow.Value = Math.Min(fromRow.Maximum, o.FirstRow + places[0] + 1);
+                toRow.Value = Math.Min(toRow.Maximum, o.FirstRow + places[^1] + 1);
+            }
             else quantity.Value = left;
         }
-        string rest = labels[good] != "" ? $" ({labels[good]}{(left > 1 ? $" → {labels[^1]}" : "")})" : "";
-        resumeNote = good == 0 ? $"Nothing was marked as printed: the same {o.Quantity} card{(o.Quantity == 1 ? "" : "s")} are ready to print again."
-            : $"{good} of {o.Quantity} cards printed. The {left} card{(left == 1 ? "" : "s")} left{rest} are ready: load cards or change the ribbon, then print.";
+        else
+        {
+            // here and there: just those cards
+            if (o.Data == null) quantity.Value = Math.Clamp(left, quantity.Minimum, quantity.Maximum);
+            pick = places;
+        }
+        string Name(int i) => labels[i] != "" ? labels[i] : $"card {i + 1}";
+        string which = again.Count == 1 ? Name(again[0])
+            : inOrder ? $"{Name(again[0])} → {Name(again[^1])}"
+            : string.Join(", ", again.Take(4).Select(Name)) + (again.Count > 4 ? $" and {again.Count - 4} more" : "");
+        resumeNote = good.Count == 0 ? $"Nothing was marked as printed: the same {o.Quantity} card{(o.Quantity == 1 ? "" : "s")} are ready to print again."
+            : $"{good.Count} of {o.Quantity} cards printed. {left} to print again ({which}): load cards or change the ribbon, then print.";
         UpdateDialog();
     }
+
+    /// <summary>Said under "did the cards print correctly?": what happens to the cards that printed and the rest.</summary>
+    static string Footnote(Options o, bool numbered) =>
+        o.NumbersFromData ? "Cards that printed correctly are marked issued in the database. The rest stay in the print dialog, ready to print again."
+        : numbered ? "The card number moves on past the cards that printed correctly. The rest stay in the print dialog, ready to print again."
+        : "The cards that didn't print stay in the print dialog, ready to print again.";
 
     void ShowHistory()
     {
         using var f = new HistoryForm();
         if (f.ShowDialog(this) != DialogResult.OK || f.Chosen is not { } run) return;
+        pick = null; resumeNote = null;
         // put the run back in the dialog, to print it (or a part of it) again
         if (run.Start != "" && number.Enabled) number.Text = run.Start;
         if (data == null) quantity.Value = Math.Clamp(run.Quantity, 1, Numbering.MaxQuantity);

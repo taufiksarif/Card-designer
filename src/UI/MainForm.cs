@@ -1585,8 +1585,8 @@ public class MainForm : GlassForm
     void OpenPrint() => OpenPrint(this, null, null);
 
     /// <summary>The print dialog; with rows to print (the card database), <paramref name="printed"/> hears which of
-    /// them printed correctly (the first, 0-based, and how many from there).</summary>
-    void OpenPrint(IWin32Window owner, DataSource rows, Action<int, int> printed)
+    /// them printed correctly (0-based rows of <paramref name="rows"/>, wherever they are in the run).</summary>
+    void OpenPrint(IWin32Window owner, DataSource rows, Action<IReadOnlyList<int>> printed)
     {
         SaveNow();
         Versions.Keep(project, "When printing");
@@ -1594,7 +1594,7 @@ public class MainForm : GlassForm
         if (rows != null)
         {
             f.SetData(rows);
-            f.RowsPrinted += (data, first, count) => { if (data == rows) printed?.Invoke(first, count); };
+            f.RowsPrinted += (data, done) => { if (data == rows) printed?.Invoke(done); };
         }
         f.ShowDialog(owner);
         settings.Save();

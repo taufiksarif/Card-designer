@@ -267,7 +267,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <p>After every run, Card Studio asks:</p>
 <ul>
 <li><span class="b">All printed:</span> the next card number moves on past the run, and the dialog closes.</li>
-<li><span class="b">Some printed…:</span> choose the <span class="b">last card that printed correctly</span>. The next number moves on to the card after it, and the print dialog stays open with only the cards that are left.</li>
+<li><span class="b">Some printed…:</span> a list of the cards sent opens, all ticked. <span class="b">Untick the cards that came out wrong</span>, wherever they are in the run (a ribbon wrinkle can spoil card 3 of 10 while the rest are fine), then choose <span class="b">OK</span>. The next number moves on past the last good card, and the print dialog stays open with exactly the cards to print again. Cards from the <a href="#database">card database</a> are marked issued only when they printed correctly.</li>
 <li><span class="b">None printed:</span> the number stays, so the same cards can be printed again.</li>
 </ul>
 <p>The question must be answered: the window can't be closed without choosing. Card Studio also asks when printing failed with an error part-way through, about the cards that had already gone to the printer.</p>
@@ -277,7 +277,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li>The print dialog shows <span class="b">Continue the run</span> with the cards that are left. Choose <span class="b">Print</span>.</li>
 </ol>
 <div class="warn">If the printer itself stopped with an error, also clear the job in Windows (<span class="b">Settings → Bluetooth &amp; devices → Printers &amp; scanners</span> → the printer → <span class="b">Open print queue</span>) before continuing, or the old job may print again when the printer is ready.</div>
-<p>With a spreadsheet, continuing starts from the row after the last good card. The <a href="#history">print history</a> records how much of each run printed.</p>
+<p>When the cards left follow one another, the card number (or the rows, with a spreadsheet) moves to the first of them. When they are here and there, the dialog lists them by name and the number and rows are fixed until they print; opening the history or another spreadsheet starts afresh. The <a href="#history">print history</a> records how much of each run printed.</p>
 </section>
 
 <section id="merge">

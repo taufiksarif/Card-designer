@@ -26,7 +26,7 @@ public class PrintProgressForm : GlassForm
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(460, 218);
         Controls.Add(new Caption("PRINTING" + (string.IsNullOrEmpty(printer) ? "" : " ON " + printer.ToUpperInvariant()), Theme.Eyebrow, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, 18), Size = new Size(412, 16) });
-        heading = new Caption("Starting…", Theme.Heading) { AutoSize = false, Location = new Point(22, 36), Size = new Size(416, 30) };
+        heading = new Caption("Starting…", Theme.Heading) { AutoSize = false, AutoEllipsis = true, Location = new Point(22, 36), Size = new Size(416, 30) };
         detail = new Caption(title, Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, 68), Size = new Size(412, 18) };
         line = new ProgressLine { Location = new Point(24, 96), Size = new Size(412, 10) };
         Controls.AddRange(new Control[] { heading, detail, line });
