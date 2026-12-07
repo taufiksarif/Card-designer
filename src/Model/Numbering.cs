@@ -95,6 +95,10 @@ public static class Numbering
         return Fill(e.Text, cardNo, null, column);
     }
 
+    /// <summary>What an item shows in a small picture of a design (templates, versions): today's date and a sample
+    /// card number filled in. A card-number item with its own number keeps it.</summary>
+    public static string Preview(Element e) => e.Type == "number" && !HasCardNoToken(e.Text) ? e.Text : Fill(e.Text, "0001", null, null);
+
     public static string UnfilledToken(string value)
     {
         var m = Token.Match(value ?? "");

@@ -205,6 +205,15 @@ public sealed class DataSource
         return d;
     }
 
+    /// <summary>Rows that aren't read from a file (the card database). Pictures named in them are looked for next to
+    /// <paramref name="path"/>.</summary>
+    public static DataSource FromRows(string path, string sheetName, List<string> headers, List<string[]> rows)
+    {
+        var d = new DataSource { Path = path, SheetName = sheetName, Headers = headers, Rows = rows };
+        for (int i = 0; i < d.Headers.Count; i++) d.columns.TryAdd(Key(d.Headers[i]), i);
+        return d;
+    }
+
     public static string Key(string name) => new(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
     public bool HasColumn(string name) => columns.ContainsKey(Key(name));

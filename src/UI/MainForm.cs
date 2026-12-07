@@ -150,14 +150,14 @@ public class MainForm : GlassForm
         var bar = new GlassCard { Dock = DockStyle.Top, Height = 66, Strong = true, Radius = 18, Padding = new Padding(0) };
         var brand = new BrandMark { Location = new Point(16, 11) };
         bar.Controls.Add(brand);
-        projectName = new TextBox { Location = new Point(226, 18), Width = 230, Font = new Font("Segoe UI Semibold", 11f * Dpi.Boost), BorderStyle = BorderStyle.FixedSingle, MaxLength = 120 };
+        projectName = new TextBox { Location = new Point(226, 18), Width = 140, Font = new Font("Segoe UI Semibold", 11f * Dpi.Boost), BorderStyle = BorderStyle.FixedSingle, MaxLength = 120 };
         projectName.TextChanged += (s, e) =>
         {
             if (syncing) return;
             Edit("name", () => project.Name = string.IsNullOrWhiteSpace(projectName.Text) ? "Untitled card" : projectName.Text.Trim(), keepName: true);
         };
         bar.Controls.Add(projectName);
-        saveState = new Caption("Saved", Theme.Small, Caption.Kind.Muted) { Location = new Point(464, 24) };
+        saveState = new Caption("Saved", Theme.Small, Caption.Kind.Muted) { Location = new Point(374, 24) };
         bar.Controls.Add(saveState);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, AutoSize = true, Padding = new Padding(0, 14, 14, 0), BackColor = Color.Transparent };
@@ -173,6 +173,7 @@ public class MainForm : GlassForm
             return b;
         }
         Btn("Print cards", "Print one card or a numbered run (Ctrl+P)", (s, e) => OpenPrint(), primary: true, icon: "▣");
+        Btn("Database", "The card database: every card with its serial number. Import and export the Excel sheet, filter, and print cards for chosen rows", (s, e) => OpenDatabase());
         Btn("Templates", "Load a built-in template, or save this design as one", (s, e) => OpenTemplates());
         Btn("Save project", "Save the design to a file (Ctrl+S)", (s, e) => SaveProjectAs());
         Btn("Open", "Open a project file (Ctrl+O)", (s, e) => OpenProject());
@@ -181,7 +182,7 @@ public class MainForm : GlassForm
         helpButton = Btn("? Help", "The user manual (F1) and About Card Studio", (s, e) => ShowHelpMenu(), quiet: true);
         fillInButton = Btn("✎ Fill-in", "Fill-in mode: staff fill in the marked fields; the rest of the design is locked", (s, e) => SetFillIn(!project.FillIn), quiet: false);
         fillInButton.Toggle = true;
-        themeButton = Btn("◐ Theme", "Light, dark, or the Sunrise and Sunset gradients", (s, e) => ShowThemeMenu(), quiet: true);
+        themeButton = Btn("", "Theme: light, dark, or the Sunrise and Sunset gradients", (s, e) => ShowThemeMenu(), icon: "◐", quiet: true);
         redoButton = Btn("", "Redo (Ctrl+Y)", (s, e) => Redo(), icon: "↷", quiet: true);
         undoButton = Btn("", "Undo (Ctrl+Z)", (s, e) => Undo(), icon: "↶", quiet: true);
         bar.Controls.Add(actions);
@@ -270,9 +271,14 @@ public class MainForm : GlassForm
         panel.Controls.Add(storageNote);
         var footer = new Caption("●  Autosaved", Theme.Small, Caption.Kind.Muted);
         panel.Controls.Add(footer);
+        var versions = new FlatButton("Versions…") { Quiet = false, Size = new Size(96, 26) };
+        tips.SetToolTip(versions, "Earlier versions of the design: go back to one, or keep this one under a name");
+        versions.Click += (s, e) => OpenVersions();
+        panel.Controls.Add(versions);
         panel.Resize += (s, e) =>
         {
             footer.Location = new Point(Dpi.S(x), panel.ClientSize.Height - Dpi.S(32));
+            versions.Location = new Point(Dpi.S(x + w) - versions.Width, panel.ClientSize.Height - Dpi.S(37));
             storageNote.Location = new Point(Dpi.S(x), panel.ClientSize.Height - Dpi.S(32) - storageNote.Height - Dpi.S(4));
         };
         return panel;
@@ -531,7 +537,7 @@ public class MainForm : GlassForm
         saveChain = saveChain.ContinueWith(_ =>
         {
             Exception error = null;
-            try { Storage.SaveCurrent(snapshot); }
+            try { Storage.SaveCurrent(snapshot); Versions.KeepWhileEditing(snapshot); }
             catch (Exception ex) { error = ex; }
             try { if (!IsDisposed && IsHandleCreated) BeginInvoke(() => SaveFinished(version, error)); } catch { }
         }, TaskScheduler.Default);
@@ -1532,7 +1538,8 @@ public class MainForm : GlassForm
 
     void NewProject()
     {
-        if (!Msg.Confirm(this, "Start a new card design?\n\nThe current design will be replaced. Use Save project first if you want to keep it as a file. (Until you close Card Studio, Undo can bring it back.)", "New design")) return;
+        if (!Msg.Confirm(this, "Start a new card design?\n\nThe current design will be replaced. It is kept in Versions, and until you close Card Studio, Undo can bring it back too.", "New design")) return;
+        Versions.Keep(project, "Before a new design");
         ReplaceProject(new Project(), null);
     }
 
@@ -1543,6 +1550,7 @@ public class MainForm : GlassForm
         try
         {
             var p = ProjectFile.Parse(File.ReadAllText(dlg.FileName), out int skipped);
+            Versions.Keep(project, "Before opening " + Path.GetFileName(dlg.FileName));
             ReplaceProject(p, null);
             if (skipped > 0) Msg.Info(this, $"{skipped} item{(skipped == 1 ? "" : "s")} in this file could not be read and {(skipped == 1 ? "was" : "were")} left out.");
         }
@@ -1553,22 +1561,51 @@ public class MainForm : GlassForm
     {
         using var dlg = new SaveFileDialog { Filter = "Card Studio projects|*.json", FileName = Templates.SafeFileName(project.Name) + ".json", Title = "Save project" };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        try { File.WriteAllText(dlg.FileName, ProjectFile.ToJson(project)); }
+        try { File.WriteAllText(dlg.FileName, ProjectFile.ToJson(project)); Versions.Keep(project, "Saved as " + Path.GetFileName(dlg.FileName)); }
         catch (Exception ex) { Msg.Error(this, "The project could not be saved:\n" + ex.Message); }
     }
 
     void OpenTemplates()
     {
         using var f = new TemplateForm(project, settings);
-        if (f.ShowDialog(this) == DialogResult.OK && f.Chosen != null) ReplaceProject(f.Chosen, null);
+        if (f.ShowDialog(this) != DialogResult.OK || f.Chosen == null) return;
+        Versions.Keep(project, "Before the template " + f.Chosen.Name);
+        ReplaceProject(f.Chosen, null);
     }
 
-    void OpenPrint()
+    void OpenVersions()
     {
         SaveNow();
+        using var f = new VersionsForm(project);
+        if (f.ShowDialog(this) != DialogResult.OK || f.Chosen == null) return;
+        Versions.Keep(project, "Before restoring a version");
+        ReplaceProject(f.Chosen, null);
+    }
+
+    void OpenPrint() => OpenPrint(this, null, null);
+
+    /// <summary>The print dialog; with rows to print (the card database), <paramref name="printed"/> hears which of
+    /// them printed correctly (the first, 0-based, and how many from there).</summary>
+    void OpenPrint(IWin32Window owner, DataSource rows, Action<int, int> printed)
+    {
+        SaveNow();
+        Versions.Keep(project, "When printing");
         using var f = new PrintForm(project, settings);
-        f.ShowDialog(this);
+        if (rows != null)
+        {
+            f.SetData(rows);
+            f.RowsPrinted += (data, first, count) => { if (data == rows) printed?.Invoke(first, count); };
+        }
+        f.ShowDialog(owner);
         settings.Save();
+    }
+
+    void OpenDatabase()
+    {
+        DatabaseForm f;
+        try { f = new DatabaseForm(OpenPrint); }
+        catch (UserError ex) { Msg.Error(this, ex.Message); return; }
+        using (f) f.ShowDialog(this);
     }
 
     // ── Keys ──
@@ -1817,4 +1854,5 @@ static class Msg
     public static bool Confirm(IWin32Window owner, string text, string title = "Card Studio") =>
         Show(owner, text, title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, DialogResult.OK) == DialogResult.OK;
     public static DialogResult YesNo(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question, DialogResult.Yes);
+    public static DialogResult YesNoCancel(IWin32Window owner, string text, string title = "Card Studio") => Show(owner, text, title, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, DialogResult.Yes);
 }

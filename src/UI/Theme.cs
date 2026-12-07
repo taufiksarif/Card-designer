@@ -200,6 +200,7 @@ public static class Theme
             case ComboBox cb: cb.BackColor = Input; cb.ForeColor = Text; cb.FlatStyle = FlatStyle.Standard; Native.DarkScroll(cb, "CFD"); break;
             case NumericUpDown n: n.BackColor = Input; n.ForeColor = Text; n.BorderStyle = BorderStyle.FixedSingle; break;
             case ListBox lb: lb.BackColor = Surface; lb.ForeColor = Text; Native.DarkScroll(lb); break;
+            case DataGridView grid: StyleGrid(grid); break;
             case Label or CheckBox or RadioButton: c.BackColor = Color.Transparent; c.ForeColor = Text; break;
             case PictureBox pb: pb.BackColor = Color.White; break;
             case SidePanel: c.BackColor = Color.Transparent; c.Invalidate(); break;
@@ -207,6 +208,35 @@ public static class Theme
             case System.Windows.Forms.Panel or FlowLayoutPanel or TableLayoutPanel: c.BackColor = Color.Transparent; c.ForeColor = Text; break;
         }
     }
+
+    /// <summary>A table in the theme's colours: plain rows on the surface, a quiet header, the accent for the selection.</summary>
+    public static void StyleGrid(DataGridView g)
+    {
+        g.BackgroundColor = Surface;
+        g.GridColor = Line;
+        g.BorderStyle = BorderStyle.None;
+        g.EnableHeadersVisualStyles = false;
+        g.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+        g.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
+        var cell = g.DefaultCellStyle;
+        cell.BackColor = Surface; cell.ForeColor = Text;
+        cell.SelectionBackColor = AccentSoft; cell.SelectionForeColor = Text;
+        g.AlternatingRowsDefaultCellStyle.BackColor = Mix(Surface, Line, 0.35);
+        g.AlternatingRowsDefaultCellStyle.SelectionBackColor = AccentSoft;
+        g.AlternatingRowsDefaultCellStyle.SelectionForeColor = Text;
+        var head = g.ColumnHeadersDefaultCellStyle;
+        head.BackColor = Window; head.ForeColor = Muted;
+        head.SelectionBackColor = Window; head.SelectionForeColor = Muted;
+        g.RowHeadersDefaultCellStyle.BackColor = Window;
+        g.RowHeadersDefaultCellStyle.SelectionBackColor = AccentSoft;
+        foreach (DataGridViewColumn c in g.Columns)
+            if (c.ReadOnly) { c.DefaultCellStyle.ForeColor = Muted; c.DefaultCellStyle.SelectionForeColor = Muted; }
+        Native.DarkScroll(g);
+        g.Invalidate();
+    }
+
+    static Color Mix(Color a, Color b, double t) =>
+        Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
 
     /// <summary>An opaque colour close to what is behind a control (for the few controls that can't be see-through).</summary>
     static Color SolidBehind(Control c)

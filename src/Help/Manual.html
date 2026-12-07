@@ -57,13 +57,13 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <ol>
 <li>Copy <span class="b">CardStudio.exe</span> anywhere you can save files (the Desktop, Documents or a USB stick) and double-click it. Nothing needs to be installed and no administrator rights are needed.</li>
 <li>If Windows shows "Windows protected your PC", choose <span class="b">More info → Run anyway</span>. This appears because the app isn't code-signed.</li>
-<li>Choose <span class="b">Templates</span> in the top bar to start from a ready-made card, such as the <span class="b">Sample</span> card (a side bar on the front, nothing else), or start from a blank card.</li>
+<li>Choose <span class="b">Templates</span> in the top bar to start from a ready-made card (an <span class="b">Employee ID</span>, a <span class="b">Visitor pass</span>, a <span class="b">Student card</span>, or the <span class="b">Sample</span> card with only a side bar), or start from a blank card.</li>
 <li>When the design is ready, choose <span class="b">Print cards</span>. The first time, choose your card printer under <span class="b">Printer on this computer</span> (see <a href="#printer">The printer on this computer</a>).</li>
 </ol>
 <h3>The window</h3>
 <ul>
-<li><span class="b">Top bar:</span> the design's name, undo and redo, <span class="b">Theme</span>, <span class="b">Fill-in</span> mode, <span class="b">Help</span> (this manual and About), <span class="b">New</span>, <span class="b">Open</span>, <span class="b">Save project</span>, <span class="b">Templates</span> and <span class="b">Print cards</span>.</li>
-<li><span class="b">Left:</span> <span class="b">Card setup</span> (card size, orientation, background) and <span class="b">Layers</span>, the list of everything on the side you are designing.</li>
+<li><span class="b">Top bar:</span> the design's name, undo and redo, <span class="b">Theme</span>, <span class="b">Fill-in</span> mode, <span class="b">Help</span> (this manual and About), <span class="b">New</span>, <span class="b">Open</span>, <span class="b">Save project</span>, <span class="b">Templates</span>, <span class="b">Database</span> (the record of every card and its serial number, see <a href="#database">Card database</a>) and <span class="b">Print cards</span>.</li>
+<li><span class="b">Left:</span> <span class="b">Card setup</span> (card size, orientation, background), <span class="b">Layers</span>, the list of everything on the side you are designing, and <span class="b">Versions…</span>, earlier versions of the design (see <a href="#versions">Design versions</a>).</li>
 <li><span class="b">Middle:</span> the card. Above it, <span class="b">Front</span> / <span class="b">Back</span> and the <span class="b">Add</span> buttons. Below it, the status bar with the pointer's position, <span class="b">Safe area</span>, <span class="b">Grid</span> and the zoom.</li>
 <li><span class="b">Right:</span> <span class="b">Properties</span> of the selected item.</li>
 </ul>
@@ -175,6 +175,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li><span class="b">Rulers</span> in millimetres run along the top and left of the card, with a marker where the pointer is. The status bar shows the pointer's exact position in mm.</li>
 <li><span class="b">Grid</span> in the status bar shows a 5 mm grid (1 mm when zoomed in), and items snap to it.</li>
 <li><span class="b">Snapping:</span> dragged items snap to the card's edges and centre, the safe area, and other items' edges and centres, with pink guide lines. Hold <kbd>Alt</kbd> while dragging to place an item freely.</li>
+<li><span class="b">Equal spacing:</span> a dragged item also snaps to the same gap as other items in its row or column, or to the middle between two items. Pink marks show each equal gap with its size in mm. To space three or more items evenly in one go, select them and use <span class="b">Spread evenly</span> in Properties.</li>
 <li><span class="b">Safe area</span> shows or hides the dotted line 3 mm inside the edge.</li>
 <li><span class="b">Zoom:</span> <kbd>Ctrl</kbd> + mouse wheel over the card (25–400 %), the slider in the status bar, or <span class="b">Fit</span> (<kbd>Ctrl</kbd>+<kbd>0</kbd>). A large card scrolls with the wheel (<kbd>Shift</kbd> + wheel: across), the middle mouse button, or <kbd>Space</kbd> + drag.</li>
 </ul>
@@ -213,7 +214,8 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <h2>Templates</h2>
 <p class="lead">A template is a finished design to start new cards from.</p>
 <ul>
-<li>Choose <span class="b">Templates</span> in the top bar to see every built-in and saved template as a picture of its card. Choose one to load it; the current design can be brought back with undo.</li>
+<li>Choose <span class="b">Templates</span> in the top bar to see every built-in and saved template as a picture of its card. Choose one to load it; the current design is kept in <a href="#versions">Versions</a> and can also be brought back with undo.</li>
+<li>The built-in templates are ready to print: <span class="b">Employee ID</span> (portrait, with photo, name, job title, employee number and barcode; a return address, QR code and signature line on the back), <span class="b">Visitor pass</span> (visitor, company, host, today's date and a pass number), <span class="b">Student card</span> (photo, name, student number, class and barcode) and <span class="b">Sample</span>. Change the company or school name and colours, then save it as your own template. The name, photo and similar items are already marked as fill-in fields (see <a href="#fillin">Fill-in mode</a>), and the number on each card is the card number (see <a href="#numbers">Card numbers</a>).</li>
 <li><span class="b">Save template</span> keeps the current design as a template. Templates go into <code>Card Studio Data\Templates</code>, or another folder you pick with <span class="b">Choose folder…</span>, such as a shared network folder so everyone uses the same designs.</li>
 </ul>
 <p>Templates (<code>.cardtemplate.json</code>) and project files (<code>.json</code>) are the same format as the earlier web version of Card Studio, so designs move both ways.</p>
@@ -292,6 +294,30 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <div class="tip">Turn on <span class="b">Shrink to fit</span> for name fields, so long names still fit their box.</div>
 </section>
 
+<section id="database">
+<h2>Card database</h2>
+<p class="lead"><span class="b">Database</span> in the top bar keeps a record of every card: <code>No</code>, <code>Serial Number</code>, <code>Name</code>, <code>Employee ID</code>, <code>Dept</code>, <code>Type</code>, <code>Status</code> and <code>date</code>, as in the Excel sheet.</p>
+<ul>
+<li><span class="b">No</span> and <span class="b">Serial Number</span> always run in one unbroken sequence: No is the row's place, and the serial follows from the first serial. After <code>JTA99</code> comes <code>JTB01</code> (the letter moves on, the number starts again at 01). You never type them.</li>
+<li>Type in the other cells, or double-click one. <span class="b">Dept</span>, <span class="b">Type</span> and <span class="b">Status</span> offer the values already used; type a new one to add it. <kbd>Ctrl</kbd>+<kbd>V</kbd> pastes cells copied from Excel; with several rows chosen, one copied value goes into that column of every chosen row. <kbd>Delete</kbd> empties the chosen cell of the chosen rows. Every change is saved at once.</li>
+<li><span class="b">Add rows…</span> adds rows at the end, with the values they share (Name, Employee ID, Dept, Type, Status, date); their serials continue the sequence. Leave Name empty to type the names in after. Typing an Employee ID already in the database fills in that person's name and Dept.</li>
+<li>Several cards for one person, e.g. 10 Pin cards: <span class="b">Add rows…</span> with How many 10, the name, the Employee ID and Type Pin. The 10 rows get the next 10 serials (in an empty database JTA01 → JTA10) and stay chosen, so <span class="b">Print 10 cards</span> prints them, each with its own serial.</li>
+<li>Rows are never taken out of the middle, so the serials stay in sequence. A card no longer used keeps its row: set its Status to <code>Void</code>. <span class="b">Delete last rows</span> deletes only the last rows (for example rows added by mistake).</li>
+</ul>
+<h3>Finding rows</h3>
+<p>Type in <span class="b">Search all columns</span> (<kbd>Ctrl</kbd>+<kbd>F</kbd>), or filter by <span class="b">Name</span>, <span class="b">Employee ID</span> or <span class="b">Serial</span> (the part you type), by <span class="b">Dept</span>, <span class="b">Type</span> or <span class="b">Status</span>, and by <span class="b">date from</span> and <span class="b">to</span>. Filters together show only the rows that match them all; filtered rows keep their own No and serial. <span class="b">Clear filter</span> shows every row again.</p>
+<h3>Import and export</h3>
+<ul>
+<li><span class="b">Import…</span> reads an Excel sheet (<code>.xlsx</code>) whose first row is exactly the eight headers in this order; if one is different, Card Studio says which column. The imported rows replace the rows here, and a backup is kept first in <code>Card Studio Data\Database\Backups</code>.</li>
+<li>The same value in other letter case becomes one spelling (the most used), e.g. <code>service</code> becomes <code>Service</code>. Dates are read as dates.</li>
+<li>When the serials in the sheet jump (e.g. <code>JTA05 → JTQ62</code>), you choose: every card keeps its serial and empty rows fill the missing serials, or the rows are renumbered in order.</li>
+<li><span class="b">Export…</span> saves the rows as an Excel sheet laid out as the original: the sheet <code>Database</code>, the same headers and column widths, the header row frozen with filter buttons, everything centred and the date as a short date. With a filter on, you choose to export the rows shown or all rows. Excel doesn't need to be installed.</li>
+</ul>
+<h3>Printing cards from the database</h3>
+<p>Choose rows (click, <kbd>Shift</kbd>+click, <kbd>Ctrl</kbd>+click) and <span class="b">Print these cards</span>. The print dialog opens with those rows as its <a href="#merge">data merge</a> spreadsheet, so <code>{{Name}}</code>, <code>{{Employee ID}}</code>, <code>{{Serial Number}}</code> and the other columns fill the design. The rows that print correctly are marked <code>issued</code>, dated today.</p>
+<p>The database is kept in <code>Card Studio Data\Database</code>, so it travels with the app.</p>
+</section>
+
 <section id="history">
 <h2>Print history</h2>
 <p class="lead"><span class="b">Print cards → History…</span> lists every run.</p>
@@ -331,9 +357,21 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <ul>
 <li>Card Studio saves the current design automatically, in the <code>Card Studio Data</code> folder next to <span class="b">CardStudio.exe</span>. If that folder can't be written to, it uses <code>%APPDATA%\Card Studio</code>. <span class="b">Help → About</span> shows which folder is used.</li>
 <li><span class="b">Save project</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) saves the design to a file you choose: as a backup, or to take it to another computer. <span class="b">Open</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>) loads one. A project file contains its pictures and fonts.</li>
-<li><span class="b">New</span> starts a blank card. Undo brings the previous design back.</li>
+<li><span class="b">New</span> starts a blank card. Undo brings the previous design back, and so does <a href="#versions">Versions</a>.</li>
 </ul>
-<p>To move Card Studio to another computer, copy <span class="b">CardStudio.exe</span> together with its <code>Card Studio Data</code> folder. Designs stay on your computer: nothing is uploaded.</p>
+<p>To move Card Studio to another computer, copy <span class="b">CardStudio.exe</span> together with its <code>Card Studio Data</code> folder (it also holds the <a href="#database">card database</a>). Designs stay on your computer: nothing is uploaded.</p>
+</section>
+
+<section id="versions">
+<h2>Design versions</h2>
+<p class="lead">Card Studio keeps earlier versions of the design, so you can go back to how it was, also after closing Card Studio (Undo only reaches back to when it started).</p>
+<ul>
+<li>A version is kept automatically before the design is replaced (<span class="b">New</span>, <span class="b">Open</span>, a template, restoring a version), when you save it with <span class="b">Save project</span>, when you open <span class="b">Print cards</span>, and every 10 minutes while you are changing it. An unchanged design isn't kept twice.</li>
+<li>Choose <span class="b">Versions…</span> at the bottom of the left panel to see them, newest first, with pictures of the chosen version's front and back.</li>
+<li><span class="b">Restore</span> puts the chosen version back as the design. The design you had is kept as a version first, and Undo brings it back too.</li>
+<li><span class="b">Keep version</span> keeps the design as it is now under a name, such as "Approved by HR". Named versions are shown in bold and stay until you delete them; of the automatic ones, the newest 40 are kept.</li>
+</ul>
+<p>Versions are kept in <code>Card Studio Data\Versions</code>, with their pictures in the <code>Pictures</code> folder, so they travel with the app.</p>
 </section>
 
 <section id="keys">

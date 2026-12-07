@@ -56,7 +56,8 @@ static class SelfTest
         var jumper = Templates.JumperTagForTests();
         Check(jumper.Elements[0].Count == 4 && jumper.Elements[1].Count == 3, "the Jumper Tag test design has 4 front and 3 back items");
         var sample = Templates.All[0].Create();
-        Check(Templates.All.Length == 1 && Templates.All[0].Name == "Sample" && sample.Name == "Sample", "the built-in template is called Sample");
+        Check(Templates.All[0].Name == "Sample" && sample.Name == "Sample", "the first built-in template is called Sample");
+        Check(Templates.All.Select(t => t.Name).SequenceEqual(new[] { "Sample", "Employee ID", "Visitor pass", "Student card" }), "the ready-made templates are there: Employee ID, Visitor pass, Student card");
         Check(sample.Elements[0].Count == 0 && sample.Elements[1].Count == 0 && sample.BackgroundImage(0) != null && sample.BackgroundImage(1) == null, "Sample has no text on either side, only the front side bar");
         var json = ProjectFile.ToJson(jumper);
         var back = ProjectFile.Parse(json, out int skipped);
@@ -229,6 +230,186 @@ static class SelfTest
         Check(issues.Numbered && issues.Blocking.Count == 1, "a card number without digits stops printing");
         issues = PrintForm.Check(jumper, new PrintForm.Options("JTH001", 3, new[] { 0, 1 }, CardRenderer.ColorMode.Vivid));
         Check(issues.Blocking.Count == 0 && issues.Warnings.Count == 0, "the built-in template is ready to print");
+        int specks = 0;
+        foreach (var t in Templates.All.Skip(1))
+        {
+            var tp = t.Create();
+            bool inside = tp.Elements.SelectMany(l => l).All(e => e.X >= -0.01 && e.Y >= -0.01 && e.X + e.W <= Card.W + 0.01 && e.Y + e.H <= Card.H + 0.01);
+            var tj = ProjectFile.ToJson(tp);
+            var ti = PrintForm.Check(tp, new PrintForm.Options("0001", 2, new[] { 0, 1 }, CardRenderer.ColorMode.Vivid));
+            Check(inside && ProjectFile.ToJson(ProjectFile.Parse(tj, out int ts)) == tj && ts == 0 && ti.Blocking.Count == 0 && ti.Warnings.Count == 0
+                  && tp.Elements[0].Any(e => e.Field) && tp.Elements[0].Any(e => e.Type == "number") && tp.Elements[1].Count > 0,
+                  $"the {t.Name} template fits the card, saves exactly, has fill-in fields and a card number, and is ready to print");
+            for (int side = 0; side < 2; side++)
+            {
+                using var tb = CardRenderer.RenderSide(tp, side, 300, "0001", CardRenderer.ColorMode.Standard);
+                tb.Save(Path.Combine(dir, $"template-{Templates.SafeFileName(t.Name)}-{Card.SideNames[side]}.png"), ImageFormat.Png);
+                specks += Specks(tb);
+            }
+        }
+        foreach (var side in new[] { 0, 1 })
+        {
+            using var jb = CardRenderer.RenderSide(jumper, side, 300, "JTH001", CardRenderer.ColorMode.Standard);
+            specks += Specks(jb);
+        }
+        using (var cal = CardRenderer.Calibration(jumper, "FRONT", Color.Red)) specks += Specks(cal);
+        Check(specks == 0, $"smoothed text and picture edges print without coloured specks ({specks})");
+        Check(Templates.All[1].Create().Elements[0].First(e => e.Type == "image").Src == Templates.All[3].Create().Elements[0].First(e => e.Type == "image").Src, "the templates share one photo placeholder picture (decoded once)");
+
+        // ── Design versions ──
+        {
+            var vp = Templates.All[1].Create();
+            var first = Versions.Keep(vp, "Test");
+            var same = Versions.Keep(vp, "Test again");
+            vp.Name = "Changed";
+            var second = Versions.Keep(vp, "Test");
+            var named = Versions.Keep(vp, "Kept by you", "Approved");
+            var listed = Versions.List();
+            Check(first != null && same == null && second != null && named != null && listed.Count == 3 && listed[0].Named && listed[0].Label == "Approved" && listed[2].Design == "Employee ID",
+                "a version is kept only when the design changed (named ones always), newest first");
+            var opened = Versions.Load(listed[2]);
+            Check(opened.Name == "Employee ID" && opened.Elements[0].First(e => e.Type == "image").Src == Templates.All[1].Create().Elements[0].First(e => e.Type == "image").Src,
+                "a version opens again with its pictures");
+            Check(File.ReadAllText(listed[2].Path).Length < 20000 && File.ReadAllText(listed[2].Path).Contains("cardstudio-picture:"), "versions keep pictures as files, so they stay small");
+            for (int i = 0; i < Versions.MaxAutomatic + 5; i++) { vp.Name = "Step " + i; Versions.Keep(vp, "Test"); }
+            listed = Versions.List();
+            Check(listed.Count(v => !v.Named) == Versions.MaxAutomatic && listed.Any(v => v.Label == "Approved"), $"only the newest {Versions.MaxAutomatic} automatic versions are kept; named ones stay");
+            Versions.KeepWhileEditing(vp);
+            Check(Versions.List().Count == listed.Count, "while editing, the first version waits 10 minutes");
+            Versions.Rename(listed.First(v => v.Named), null);
+            Check(!Versions.List().Any(v => v.Named), "a version's name can be taken away");
+            // a picture used only by a version survives the clean-up at start
+            Storage.SaveCurrent(new Project());
+            Pictures.Clean();
+            Check(Versions.Load(Versions.List().Last()).Elements[0].First(e => e.Type == "image").Src != null, "pictures of kept versions are not cleaned up");
+            foreach (var v in Versions.List()) Versions.Delete(v);
+            Check(Versions.List().Count == 0, "versions can be deleted");
+        }
+
+        // ── Card database ──
+        {
+            Check(Serials.At("JTA01", 98) == "JTA99" && Serials.At("JTA01", 99) == "JTB01" && Serials.At("JTA01", 25 * 99 + 98) == "JTZ99" && Serials.At("JTA01", 26 * 99) == "JUA01",
+                "serials run JTA01 … JTA99, then JTB01; after JTZ99 comes JUA01");
+            Check(Serials.Index("JTQ62") == 16 * 99 + 61 && Serials.At("JTQ62", 0) == "JTQ62" && !Serials.Valid("JT") && !Serials.Valid("JTA00"), "a serial's place in the sequence is worked out from its letter and number");
+
+            var dbDir = Path.Combine(dir, "database"); Directory.CreateDirectory(dbDir);
+            var csv = Path.Combine(dbDir, "cards.csv");
+            File.WriteAllText(csv, "No,Serial Number,Name,Employee ID,Dept,Type,Status,date\n1,JTA01,Ann Lee,12345678,Service,Pin Type,issued,2026-12-01\n2,JTA02,Bo Tan,0042,service,Probe Type,Issued,2026-12-02\n,JTA05,Cy Ong,777,New Installation,Clip Type,created,\n");
+            var im = CardDatabase.ReadImport(csv);
+            Check(im.Rows.Count == 3 && im.FirstSerial == "JTA01" && im.Gaps.Count == 1 && im.Gaps[0] == "JTA02 → JTA05" && im.CanKeepSerials && im.Filler == 2,
+                $"import finds the break in the serials ({string.Join(", ", im.Gaps)}, {im.Filler} missing)");
+            Check(im.Rows[1].Dept == "Service" && im.Normalised.Contains("service → Service") && im.Rows[1].Status == "issued", "import makes the same value in other letter case one spelling: " + string.Join(", ", im.Normalised));
+            Check(im.Rows[0].Date == "2026-12-01" && im.Rows[2].Date == "", "import reads dates as dates");
+            var db = new CardDatabase();
+            db.Replace(im, keepSerials: true);
+            Check(db.Rows.Count == 5 && db.Rows[2].Name == "" && db.Rows[4].Name == "Cy Ong" && db.SerialAt(4) == "JTA05", "keeping the serials fills the missing ones with empty rows");
+            db.Replace(im, keepSerials: false);
+            Check(db.Rows.Count == 3 && db.SerialAt(2) == "JTA03" && db.Cell(2, 0) == "3", "renumbering numbers the rows in order");
+
+            File.WriteAllText(Path.Combine(dbDir, "wrong.csv"), "No,Serial No,Name,Employee ID,Dept,Type,Status,date\n1,JTA01,A,1,B,C,D,\n");
+            string wrong = null;
+            try { CardDatabase.ReadImport(Path.Combine(dbDir, "wrong.csv")); } catch (UserError ex) { wrong = ex.Message; }
+            Check(wrong != null && wrong.Contains("Column B") && wrong.Contains("Serial Number"), "import names the column whose header is wrong");
+
+            // filters, adding and deleting
+            db.Replace(im, keepSerials: true);
+            var f = new CardDatabase.Filter { Dept = "SERVICE" };
+            Check(db.Shown(f).SequenceEqual(new[] { 0, 1 }), "the Dept filter ignores letter case");
+            Check(db.Shown(new CardDatabase.Filter { From = new DateTime(2026, 12, 2), To = new DateTime(2026, 12, 31) }).SequenceEqual(new[] { 1 }), "the date filter keeps the rows from–to");
+            Check(db.Shown(new CardDatabase.Filter { Search = "jta05" }).SequenceEqual(new[] { 4 }) && db.Shown(new CardDatabase.Filter { Name = "bo" }).SequenceEqual(new[] { 1 }), "search and the Name filter find rows; filtered rows keep their No and serial");
+            Check(db.Shown(new CardDatabase.Filter()).Count == 5, "with the filter cleared every row shows");
+            Check(!db.AreLast(new[] { 2 }) && db.AreLast(new[] { 3, 4 }) && !db.AreLast(new[] { 2, 4 }), "only the last rows can be deleted");
+            int added = db.Add(3, new CardDatabase.Row { Dept = "Service", Status = "created" });
+            Check(added == 5 && db.Rows.Count == 8 && db.SerialAt(7) == "JTA08" && db.Rows[7].Dept == "Service", "added rows continue the serials");
+            db.DeleteLast(3);
+            Check(db.Rows.Count == 5 && db.SerialAt(db.Rows.Count) == "JTA06", "deleting the last rows gives their serials back");
+
+            // printing chosen rows: the rows become a spreadsheet for the print dialog, then are marked issued
+            var ds = db.ToDataSource(new[] { 1, 4 });
+            Check(ds.Rows.Count == 2 && ds.Value(0, "Serial Number") == "JTA02" && ds.Value(1, "Employee ID") == "777" && ds.Value(1, "No") == "5" && ds.HasColumn("Name"), "chosen rows print with {{Name}}, {{Employee ID}} and {{Serial Number}}");
+            db.MarkIssued(new[] { 4 }, new DateTime(2026, 12, 7));
+            Check(db.Rows[4].Status == "issued" && db.Rows[4].Date == "2026-12-07", "printed rows are marked issued (as the database spells it), dated that day");
+
+            // saving and the backup
+            db.Save();
+            Check(CardDatabase.Load().Rows.Count == 5 && CardDatabase.Load().SerialAt(4) == "JTA05" && CardDatabase.Load().Rows[0].EmployeeId == "12345678", "the database is saved and read back");
+            Check(CardDatabase.Backup("test") is { } bk && File.Exists(bk), "a backup of the database can be kept");
+
+            // export: laid out as the original sheet, and read back the same
+            var xlsx = Path.Combine(dbDir, "export.xlsx");
+            db.Export(xlsx, Enumerable.Range(0, db.Rows.Count).ToList());
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(xlsx))
+            {
+                string Part(string n) { using var r = new StreamReader(zip.GetEntry(n).Open()); return r.ReadToEnd(); }
+                var sheetXml = Part("xl/worksheets/sheet1.xml"); var wb = Part("xl/workbook.xml"); var stylesXml = Part("xl/styles.xml");
+                Check(wb.Contains("<sheet name=\"Database\"") && sheetXml.Contains("<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>") && sheetXml.Contains("<autoFilter ref=\"A1:H6\"/>"),
+                    "the export is sheet Database with a frozen header row and filter buttons");
+                Check(sheetXml.Contains("width=\"19.140625\"") && sheetXml.Contains("width=\"34.85546875\"") && stylesXml.Contains("numFmtId=\"14\"") && stylesXml.Contains("horizontal=\"center\"") && sheetXml.Contains("<c r=\"H2\" s=\"3\"><v>46357</v></c>"),
+                    "the export has the original column widths, centred cells and the date as a short date");
+                Check(sheetXml.Contains("<c r=\"D2\" s=\"1\"><v>12345678</v></c>") && sheetXml.Contains("<c r=\"D3\" s=\"1\" t=\"s\">"), "employee IDs are numbers as in the original, except with a leading 0");
+            }
+            var reread = CardDatabase.ReadImport(xlsx);
+            Check(reread.Gaps.Count == 0 && reread.Rows.Count == 5 && reread.Rows[0].Name == "Ann Lee" && reread.Rows[1].EmployeeId == "0042" && reread.Rows[0].Date == "2026-12-01" && reread.Rows[4].Date == "2026-12-07",
+                "an exported sheet imports back the same");
+            var filtered = Path.Combine(dbDir, "filtered.xlsx");
+            db.Export(filtered, db.Shown(new CardDatabase.Filter { Status = "issued" }));
+            var fb = TableReader.Read(filtered)[0];
+            Check(fb.Rows.Count == 3 && fb.Rows[2][0] == "5" && fb.Rows[2][1] == "JTA05", "exporting the filtered rows keeps their No and serial");
+
+            // the user's own sheet, when it is on this computer
+            var theirs = @"C:\Users\TKE\Documents\Claude\Card-designer.xlsx";
+            if (File.Exists(theirs))
+            {
+                var ti = CardDatabase.ReadImport(theirs);
+                Check(ti.Rows.Count > 0 && ti.FirstSerial == "JTA01" && ti.Gaps.Count > 0, $"the original sheet imports ({ti.Rows.Count} rows, breaks: {string.Join(", ", ti.Gaps.Take(3))})");
+            }
+
+            // the window: filter, clear, print chosen rows
+            using var dbf = new DatabaseForm((owner, data, printed) => printed(0, data.Rows.Count), db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+            dbf.Show(); Application.DoEvents();
+            Check(dbf.ShownCount == 5, "the Database window shows every row");
+            dbf.SetFilterForTests(deptValue: "Service");
+            Check(dbf.ShownCount == 2, $"the Database window filters by Dept ({dbf.ShownCount})");
+            dbf.ClearFilter();
+            Check(dbf.ShownCount == 5, "Clear filter shows every row again");
+            dbf.PrintRows(new List<int> { 0, 1 });
+            Check(db.Rows[1].Status == "issued" && db.Rows[1].Date == DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) && CardDatabase.Load().Rows[1].Status == "issued", "rows printed from the Database window are marked issued and saved");
+            // one employee's 10 Pin cards: Add rows with the name and ID gives 10 rows in sequence, ready to print
+            using (var af = new AddRowsForm(db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                af.Show(); Application.DoEvents();
+                af.FillForTests(10, "", "12345678", "Pin");
+                var oneTemplate = af.Template;
+                Check(oneTemplate.Name == "Ann Lee" && oneTemplate.Dept == "Service" && oneTemplate.EmployeeId == "12345678" && oneTemplate.Type == "Pin", $"an Employee ID already in the database brings its name and Dept to Add rows ({oneTemplate.Name}, {oneTemplate.Dept})");
+                int start = db.Add(af.Count, oneTemplate);
+                Check(db.Rows.Count == start + 10 && Enumerable.Range(start, 10).All(i => db.Rows[i].Name == "Ann Lee" && db.Rows[i].Type == "Pin")
+                      && db.SerialAt(start) == "JTA06" && db.SerialAt(start + 9) == "JTA15",
+                    $"10 cards for one employee get 10 serials in sequence ({db.SerialAt(start)} → {db.SerialAt(start + 9)})");
+                var ten = db.ToDataSource(Enumerable.Range(start, 10).ToList());
+                Check(ten.Value(0, "Serial Number") == "JTA06" && ten.Value(9, "Serial Number") == "JTA15" && ten.Value(9, "Name") == "Ann Lee", "the 10 cards print the same name, each with its own serial");
+                af.Close();
+            }
+            dbf.Refresh();
+            dbf.PasteInto(new List<int> { 2, 3 }, 5, "Clip Type");
+            Check(db.Rows[2].Type == "Clip Type" && db.Rows[3].Type == "Clip Type" && CardDatabase.Load().Rows[3].Type == "Clip Type", "one pasted value goes into every chosen row, and is saved");
+            dbf.Close();
+        }
+
+        // ── Equal spacing while dragging ──
+        {
+            var ep = new Project();
+            ep.Elements[0].Add(new Element { Type = "shape", X = 10, Y = 100, W = 50, H = 40 });
+            ep.Elements[0].Add(new Element { Type = "shape", X = 110, Y = 100, W = 50, H = 40 });   // a 50-unit gap
+            using var ec = new CardCanvas { Project = ep };
+            var moving = new HashSet<Element> { new Element() };
+            var eq = ((double Shift, List<(bool Across, double A, double B, double At)> Marks)?)CallWith(ec, "EqualGap", true, 206.0, 256.0, 105.0, 135.0, moving, 10.0);
+            Check(eq != null && Math.Abs(eq.Value.Shift - 4) < 1e-6 && eq.Value.Marks.Count == 2, "a dragged item snaps to the same gap as its neighbours, and both gaps are marked");
+            var mid = ((double Shift, List<(bool Across, double A, double B, double At)> Marks)?)CallWith(ec, "EqualGap", true, 63.0, 103.0, 105.0, 135.0, moving, 10.0);
+            Check(mid != null && Math.Abs(63.0 + mid.Value.Shift - 65) < 1e-6, "a dragged item snaps to the middle between two items");
+            var far = CallWith(ec, "EqualGap", true, 230.0, 280.0, 105.0, 135.0, moving, 10.0);
+            var otherRow = CallWith(ec, "EqualGap", true, 206.0, 256.0, 200.0, 240.0, moving, 10.0);
+            Check(far == null && otherRow == null, "no equal-spacing snap when it is far, or in another row");
+        }
         var unfilled = new Project(); unfilled.Elements[0].Add(new Element { Type = "text", Text = "{{Name}}", W = 50, H = 20 });
         issues = PrintForm.Check(unfilled, new PrintForm.Options("1", 1, new[] { 0 }, CardRenderer.ColorMode.Vivid));
         Check(issues.Warnings.Any(w => w.Contains("{{Name}}")), "unfilled placeholders are reported");
@@ -607,6 +788,63 @@ static class SelfTest
             {
                 lib.Show(); Application.DoEvents();
                 Snap(lib, Path.Combine(outDir, $"library{tag}.png"));
+            }
+            // dragging an item to equal spacing: the pink gap marks
+            if (mode is Theme.Mode.Light or Theme.Mode.Dark)
+            {
+                var row = new[] { 60.0, 190.0, 300.0 }.Select(x => new Element { Type = "shape", ShapeKind = "roundRect", Radius = 8, Fill = "#93c5fd", X = x, Y = 150, W = 80, H = 60 }).ToList();
+                canvas.Project.Elements[0].AddRange(row); canvas.DesignChanged(); Application.DoEvents();
+                var from = canvas.PointOf(row[2]);
+                var to = new Point(from.X + (int)((370 - 300) * canvas.Width / 1.0 / 1000), from.Y);   // near 50 units after the middle box
+                // drag in screen steps until the box sits a 50-unit gap after the middle one
+                Mouse(canvas, 0x0200, from); Mouse(canvas, 0x0201, from, 1);
+                for (int dxp = 1; dxp < 400 && Math.Abs(row[2].X - 320) > 0.01; dxp++) Mouse(canvas, 0x0200, new Point(from.X + dxp, from.Y + 2), 1);
+                canvas.Refresh();
+                Snap(main, Path.Combine(outDir, $"main-spacing{tag}.png"));
+                Mouse(canvas, 0x0202, canvas.PointOf(row[2]));
+                canvas.Project.Elements[0].RemoveAll(row.Contains); canvas.Selected = null; canvas.DesignChanged(); Application.DoEvents();
+            }
+            // design versions: a few kept, one with a name
+            if (Versions.List().Count == 0)
+            {
+                Versions.Keep(Templates.All[2].Create(), "Before a new design");
+                Versions.Keep(Templates.All[1].Create(), "When printing");
+                Versions.Keep(canvas.Project, "Kept by you", "Approved by HR");
+            }
+            using (var vf = new VersionsForm(canvas.Project) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                vf.Show(); Application.DoEvents();
+                Snap(vf, Path.Combine(outDir, $"versions{tag}.png"));
+            }
+            // the card database: a few dozen cards, some filtered out
+            {
+                var sdb = new CardDatabase();
+                string[] names = { "Aisyah Rahman", "Benjamin Tan", "Chong Wei Ming", "Deepa Nair", "Elaine Goh", "Farid Ismail", "Grace Lim", "Hafiz Osman", "Irene Wong", "Jason Lee", "Kumar Pillai", "Lina Yusof" };
+                string[] depts = { "Service", "New Installation", "Modernisation", "Engineering" };
+                string[] kinds = { "Pin Type", "Probe Type", "Clip Type" };
+                string[] states = { "issued", "issued", "created", "Returned", "Replaced", "Resigned" };
+                for (int i = 0; i < 48; i++)
+                    sdb.Rows.Add(new CardDatabase.Row { Name = names[i % names.Length], EmployeeId = (12345600 + i * 7).ToString(), Dept = depts[i % 4], Type = kinds[i % 3], Status = states[i % 6], Date = new DateTime(2026, 11, 1).AddDays(i).ToString("yyyy-MM-dd") });
+                sdb.Rows[5].Status = "Void";
+                using (var df = new DatabaseForm((o, d, done) => { }, sdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                {
+                    df.Show(); Application.DoEvents();
+                    df.ChooseForTests(new[] { 2, 3, 4 });
+                    Application.DoEvents();
+                    Snap(df, Path.Combine(outDir, $"database{tag}.png"));
+                    if (!dark)
+                    {
+                        df.SetFilterForTests(deptValue: "Service", statusValue: "issued");
+                        Application.DoEvents();
+                        Snap(df, Path.Combine(outDir, "database-filtered.png"));
+                    }
+                }
+                if (!dark)
+                    using (var af = new AddRowsForm(sdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                    {
+                        af.Show(); Application.DoEvents();
+                        Snap(af, Path.Combine(outDir, "database-add.png"));
+                    }
             }
             if (!dark)
             {
@@ -987,12 +1225,38 @@ static class SelfTest
                 Check(settings.NextCardNumber == "JTG004", $"reprinting JTG002 doesn't send the next number back (next {settings.NextCardNumber})");
                 if (!pf.IsDisposed) pf.Close();
             }
+            // the card database: chosen rows print through the print dialog; the ones that printed correctly are marked issued
+            {
+                var cdb = new CardDatabase();
+                cdb.Add(3, new CardDatabase.Row { Dept = "Service", Status = "created" });
+                for (int i = 0; i < 3; i++) cdb.Rows[i].Name = "Person " + (i + 1);
+                var rows = cdb.ToDataSource(new[] { 0, 1, 2 });
+                int firstGood = -1, goodCount = 0;
+                PrintResultForm.AnswerForTests = sent => 2;   // the first 2 of 3 printed correctly
+                using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                {
+                    pf.SetData(rows);
+                    pf.RowsPrinted += (d, first, n) => { if (d == rows) { firstGood = first; goodCount = n; cdb.MarkIssued(Enumerable.Range(first, n), DateTime.Today); } };
+                    pf.Show(); Application.DoEvents();
+                    FindAll<TextBox>(pf).First(t => t.MaxLength == 40).Text = "JTG010";
+                    Application.DoEvents();
+                    Call(pf, "PrintCards"); Application.DoEvents();
+                    if (!pf.IsDisposed) pf.Close();
+                }
+                Check(firstGood == 0 && goodCount == 2 && cdb.Rows[0].Status == "issued" && cdb.Rows[1].Status == "issued" && cdb.Rows[2].Status == "created",
+                    $"printing database rows marks only the cards that printed correctly as issued ({goodCount} from row {firstGood + 1})");
+                using var dbf = new DatabaseForm((o, d, done) => { }, cdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+                dbf.Show(); Application.DoEvents();
+                Check(F1(dbf) && Manual.OpenedForTests == "database", "F1 in the Database window opens Card database");
+                dbf.Close();
+            }
             PrintResultForm.AnswerForTests = null;
             PrintForm.PrintToFileForTests = null;
             settings.ThisPc.Printer = "";
         }
         else Log.Add("SKIP resume: Microsoft Print to PDF is not installed");
 
+        Check(FindAll<FlatButton>(main).Any(b => b.Text == "Database" && b.Visible), "the top bar has a Database button");
         Call(main, "SaveNow");
         var saved = ProjectFile.Parse(File.ReadAllText(Storage.CurrentFile), out _);
         Check(saved.Elements[0].Any(e => e.Text == "Lift Tag"), "the saved design has the changes");
@@ -1228,6 +1492,20 @@ static class SelfTest
             Application.DoEvents();
         }
         Log.Add($"scroll: one wheel step of a picture's properties ({FindAll<Control>(scroll).Count()} controls) takes {times.Average():0.0} ms on average, longest {times.Max():0.0} ms");
+    }
+
+    /// <summary>Pure-yellow dots (blue left out) that GDI+ leaves along smoothed edges drawn on a 24-bit picture.</summary>
+    static int Specks(Bitmap b)
+    {
+        var rect = new Rectangle(0, 0, b.Width, b.Height);
+        var d = b.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+        var bytes = new byte[d.Stride * b.Height];
+        System.Runtime.InteropServices.Marshal.Copy(d.Scan0, bytes, 0, bytes.Length);
+        b.UnlockBits(d);
+        int n = 0;
+        for (int y = 0; y < b.Height; y++)
+            for (int x = 0; x < b.Width; x++) { int i = y * d.Stride + 3 * x; if (bytes[i] < 30 && bytes[i + 1] > 200 && bytes[i + 2] > 200) n++; }
+        return n;
     }
 
     /// <summary>Reads the barcode on a picture with ZXing, as a scanner would; null when none is found.</summary>

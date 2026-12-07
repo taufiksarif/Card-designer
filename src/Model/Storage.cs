@@ -223,8 +223,10 @@ public static class Pictures
         try
         {
             if (!Directory.Exists(Dir) || !File.Exists(Storage.CurrentFile)) return;
-            // the saved design and any recovered designs keep their pictures
-            var text = string.Concat(Directory.EnumerateFiles(Storage.DataDir, "*.json").Where(f => !f.EndsWith("settings.json")).Select(File.ReadAllText));
+            // the saved design, any recovered designs and the kept versions keep their pictures
+            var files = Directory.EnumerateFiles(Storage.DataDir, "*.json").Where(f => !f.EndsWith("settings.json"));
+            if (Directory.Exists(Versions.Dir)) files = files.Concat(Directory.EnumerateFiles(Versions.Dir, "*.json"));
+            var text = string.Concat(files.Select(File.ReadAllText));
             foreach (var file in Directory.EnumerateFiles(Dir))
             {
                 var name = Path.GetFileName(file);

@@ -9,7 +9,8 @@ namespace CardStudio.UI;
 /// <list type="bullet">
 /// <item>Click to select; Shift or Ctrl + click adds or removes; drag on empty card space to select with a box.</item>
 /// <item>Drag to move (Shift: straight; Alt: no snapping). Items snap to the card's edges and centre, the 3 mm safe
-/// area and other items' edges and centres, with guide lines.</item>
+/// area and other items' edges and centres, with guide lines, and to equal spacing: the same gap as other items in
+/// the row or column, or the middle between two items, marked with the gap in mm.</item>
 /// <item>Handles resize one item (Shift on a corner keeps the proportions; edges snap too); the round handle rotates
 /// (Shift: 15° steps). Moving and resizing work in the item's own turned frame.</item>
 /// <item>Double-click text to type on the card; double-click a picture to frame it (drag the picture, wheel to zoom,
@@ -248,6 +249,7 @@ public class CardCanvas : Control
             foreach (var x in guidesX) g.DrawLine(pen, x, o.Y - 8 * Dpi, x, o.Y + size.Height + 8 * Dpi);
             foreach (var y in guidesY) g.DrawLine(pen, o.X - 8 * Dpi, y, o.X + size.Width + 8 * Dpi, y);
         }
+        if (gapMarks.Count > 0) PaintGapMarks(g, o);
         if (FillIn) foreach (var el in Project.Elements[Side].Where(x => x.Field && !IsSelected(x))) Outline(g, el, Color.FromArgb(170, Theme.Accent), true);   // what staff can fill in
         if (hover != null && !IsSelected(hover) && !FillIn) Outline(g, hover, Color.FromArgb(150, Theme.Selection), false);
         foreach (var el in selection.Where(Project.Elements[Side].Contains))
@@ -430,6 +432,9 @@ public class CardCanvas : Control
     Element start;                                 // the resized / rotated / framed element as it began
     bool changed;
     readonly List<float> guidesX = new(), guidesY = new();
+    /// <summary>Equal-spacing marks while dragging, in card units: a gap from <c>A</c> to <c>B</c> along the axis, drawn
+    /// at <c>At</c> across it, labelled with its length in mm.</summary>
+    readonly List<(bool Across, double A, double B, double At)> gapMarks = new();
     RectangleF? marquee;
     List<Element> marqueeBase;
     PointF panStart;
@@ -559,7 +564,7 @@ public class CardCanvas : Control
         Capture = false;
         Cursor = Cursors.Default;
         DropLayers();
-        guidesX.Clear(); guidesY.Clear();
+        guidesX.Clear(); guidesY.Clear(); gapMarks.Clear();
         marquee = null;
         Invalidate();
         if (changed && finished is Mode.Move or Mode.Resize or Mode.Rotate or Mode.Crop)
@@ -715,6 +720,81 @@ public class CardCanvas : Control
         if (y != null) guidesY.Add(o.Y + (float)y.Value * UnitY);
     }
 
+    /// <summary>
+    /// Equal spacing: the shift (within <paramref name="reach"/>) that puts the moving box (<paramref name="lo"/> to
+    /// <paramref name="hi"/> along the axis) the same distance from its neighbour as other items in its row or column
+    /// are from each other, or in the middle between its two neighbours; with the gaps to mark. Null when none is near.
+    /// </summary>
+    (double Shift, List<(bool Across, double A, double B, double At)> Marks)? EqualGap(bool across, double lo, double hi, double crossLo, double crossHi, HashSet<Element> moving, double reach)
+    {
+        // the other items beside the moving one: in its row (across) or column (down)
+        var row = Project.Elements[Side].Where(el => !moving.Contains(el)).Select(TurnedBounds)
+            .Select(b => across ? (A0: (double)b.Left, A1: (double)b.Right, C0: (double)b.Top, C1: (double)b.Bottom) : (A0: b.Top, A1: b.Bottom, C0: b.Left, C1: b.Right))
+            .Where(b => b.C0 < crossHi && b.C1 > crossLo).OrderBy(b => b.A0).ToList();
+        if (row.Count == 0) return null;
+        // the gaps between neighbours already in the row
+        var gaps = new List<(double A, double B, double At)>();
+        foreach (var a in row)
+        {
+            var next = row.Where(b => b.A0 >= a.A1).OrderBy(b => b.A0).FirstOrDefault();
+            if (next != default && next.A0 - a.A1 > 0.5)
+                gaps.Add((a.A1, next.A0, (Math.Max(a.C0, next.C0) + Math.Min(a.C1, next.C1)) / 2));
+        }
+        double len = hi - lo, mid = (lo + hi) / 2;
+        var before = row.Where(b => b.A1 <= mid).OrderByDescending(b => b.A1).FirstOrDefault();
+        var after = row.Where(b => b.A0 >= mid).OrderBy(b => b.A0).FirstOrDefault();
+        bool hasBefore = before != default && before.A1 <= lo + reach, hasAfter = after != default && after.A0 >= hi - reach;
+        var targets = new List<(double At, double Gap)>();
+        if (hasBefore && hasAfter && after.A0 - before.A1 > len) targets.Add(((before.A1 + after.A0 - len) / 2, (after.A0 - before.A1 - len) / 2));   // in the middle
+        foreach (var gp in gaps)
+        {
+            if (hasBefore) targets.Add((before.A1 + (gp.B - gp.A), gp.B - gp.A));
+            if (hasAfter) targets.Add((after.A0 - (gp.B - gp.A) - len, gp.B - gp.A));
+        }
+        double best = reach, at = double.NaN, gap = 0;
+        foreach (var t in targets) if (Math.Abs(t.At - lo) < best) { best = Math.Abs(t.At - lo); (at, gap) = t; }
+        if (double.IsNaN(at)) return null;
+        // mark every gap of that size: the moving item's own and the ones it matches
+        var marks = new List<(bool, double, double, double)>();
+        if (hasBefore && Math.Abs(at - before.A1 - gap) < 0.5) marks.Add((across, before.A1, at, (Math.Max(before.C0, crossLo) + Math.Min(before.C1, crossHi)) / 2));
+        if (hasAfter && Math.Abs(after.A0 - (at + len) - gap) < 0.5) marks.Add((across, at + len, after.A0, (Math.Max(after.C0, crossLo) + Math.Min(after.C1, crossHi)) / 2));
+        foreach (var gp in gaps) if (Math.Abs(gp.B - gp.A - gap) < 0.5) marks.Add((across, gp.A, gp.B, gp.At));
+        return marks.Count > 0 ? (at - lo, marks) : null;
+    }
+
+    /// <summary>Equal-spacing marks: a line with end ticks across each equal gap, and its length in mm.</summary>
+    void PaintGapMarks(Graphics g, PointF o)
+    {
+        var col = Color.FromArgb(230, 0xE0, 0x3E, 0x8C);
+        using var pen = new Pen(col, 1.2f * Dpi);
+        using var font = new Font("Segoe UI", 7.5f);
+        using var text = new SolidBrush(Color.White);
+        using var tag = new SolidBrush(col);
+        float tick = 4 * Dpi;
+        foreach (var (across, a, b, at) in gapMarks)
+        {
+            double mm = (b - a) * (across ? Project.Width / Card.W : Project.Height / Card.H);
+            var label = mm.ToString("0.#") + " mm";
+            var ts = g.MeasureString(label, font);
+            if (across)
+            {
+                float x1 = o.X + (float)a * UnitX, x2 = o.X + (float)b * UnitX, y = o.Y + (float)at * UnitY;
+                g.DrawLine(pen, x1, y, x2, y);
+                g.DrawLine(pen, x1, y - tick, x1, y + tick); g.DrawLine(pen, x2, y - tick, x2, y + tick);
+                var r = new RectangleF((x1 + x2 - ts.Width) / 2 - 2, y - ts.Height - 3, ts.Width + 4, ts.Height);
+                g.FillRectangle(tag, r); g.DrawString(label, font, text, r.X + 2, r.Y);
+            }
+            else
+            {
+                float y1 = o.Y + (float)a * UnitY, y2 = o.Y + (float)b * UnitY, x = o.X + (float)at * UnitX;
+                g.DrawLine(pen, x, y1, x, y2);
+                g.DrawLine(pen, x - tick, y1, x + tick, y1); g.DrawLine(pen, x - tick, y2, x + tick, y2);
+                var r = new RectangleF(x + 4, (y1 + y2 - ts.Height) / 2, ts.Width + 4, ts.Height);
+                g.FillRectangle(tag, r); g.DrawString(label, font, text, r.X + 2, r.Y);
+            }
+        }
+    }
+
     void DragMove(Point p, bool shift, bool snap)
     {
         float dx = p.X - downAt.X, dy = p.Y - downAt.Y;
@@ -724,11 +804,26 @@ public class CardCanvas : Control
         // the moving group's box
         var boxes = starts.Values.Select(TurnedBounds).ToList();
         double left = boxes.Min(b => b.Left) + mx, top = boxes.Min(b => b.Top) + my, right = boxes.Max(b => b.Right) + mx, bottom = boxes.Max(b => b.Bottom) + my;
+        gapMarks.Clear();
         if (snap)
         {
             var (xs, ys) = SnapLines(starts.Keys);
-            if (!(shift && dx == 0)) { mx += Snap(new[] { left, (left + right) / 2, right }, xs, 5 / UnitX, out var gx); ShowGuide(gx, null); }
-            if (!(shift && dy == 0)) { my += Snap(new[] { top, (top + bottom) / 2, bottom }, ys, 5 / UnitY, out var gy); ShowGuide(null, gy); }
+            var moving = starts.Keys.ToHashSet();
+            if (!(shift && dx == 0))
+            {
+                // an edge or centre line, or the same gap as other items in the row: whichever is nearer wins
+                double s = Snap(new[] { left, (left + right) / 2, right }, xs, 5 / UnitX, out var gx);
+                var eq = EqualGap(true, left, right, top, bottom, moving, 5 / UnitX);
+                if (eq != null && (gx == null || Math.Abs(eq.Value.Shift) < Math.Abs(s))) { mx += eq.Value.Shift; gapMarks.AddRange(eq.Value.Marks); }
+                else { mx += s; ShowGuide(gx, null); }
+            }
+            if (!(shift && dy == 0))
+            {
+                double s = Snap(new[] { top, (top + bottom) / 2, bottom }, ys, 5 / UnitY, out var gy);
+                var eq = EqualGap(false, top, bottom, left, right, moving, 5 / UnitY);
+                if (eq != null && (gy == null || Math.Abs(eq.Value.Shift) < Math.Abs(s))) { my += eq.Value.Shift; gapMarks.AddRange(eq.Value.Marks); }
+                else { my += s; ShowGuide(null, gy); }
+            }
         }
         // keep the group on the card when nothing in it is turned, like the web version
         if (starts.Values.All(s => s.Angle % 360 == 0))

@@ -490,6 +490,10 @@ public class PrintForm : GlassForm
 
     public override string HelpTopic => resumeNote != null ? "resume" : "print";
 
+    /// <summary>After a run from a spreadsheet: the spreadsheet, the first row (0-based) and how many rows from there
+    /// printed correctly (the card database marks them issued).</summary>
+    public event Action<DataSource, int, int> RowsPrinted;
+
     /// <summary>Shown in the readiness box after a run that didn't fully print: the rest is ready to print.</summary>
     string resumeNote;
 
@@ -516,6 +520,7 @@ public class PrintForm : GlassForm
         bool ask = numbered || o.Data != null || stopped;
         int good = ask ? PrintResultForm.Ask(this, o.Quantity, sent, stopped, i => labels[i]) : sent;
         int left = o.Quantity - good;
+        if (o.Data != null && good > 0) RowsPrinted?.Invoke(o.Data, o.FirstRow, good);
         if (numbered && good > 0)
         {
             string nextRaw = Numbering.RawAt(o.Start, good);

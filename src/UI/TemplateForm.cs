@@ -155,9 +155,9 @@ public class TemplateForm : GlassForm
     public static Bitmap Thumbnail(Project p, int width)
     {
         int height = Math.Max(1, (int)Math.Round(width * p.Height / p.Width));
-        var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+        var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(bmp);
-        CardRenderer.Draw(g, p, 0, width, height, el => el.Text, CardRenderer.Purpose.Print);
+        CardRenderer.Draw(g, p, 0, width, height, Numbering.Preview, CardRenderer.Purpose.Print);
         return bmp;
     }
 

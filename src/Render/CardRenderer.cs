@@ -592,8 +592,10 @@ public static class CardRenderer
     public static Bitmap RenderSide(Project p, int side, int dpi, string cardNo, ColorMode color, DataSource data = null, int row = -1)
     {
         int w = Math.Max(1, (int)Math.Round(p.Width / 25.4 * dpi)), h = Math.Max(1, (int)Math.Round(p.Height / 25.4 * dpi));
-        var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
-        bmp.SetResolution(dpi, dpi);
+        // Drawn on a 32-bit picture, then turned into the 24-bit page: GDI+ draws the smoothed edges of text and
+        // framed pictures onto a 24-bit picture with stray pure-yellow dots (blue left out), which printed as specks.
+        using var work = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        work.SetResolution(dpi, dpi);
         Func<string, string> column = data == null ? null : c => data.Value(row, c);
         Func<Element, string> valueOf = el => Numbering.ElementValue(el, cardNo, column);
         Func<Element, string> pictureOf = data == null ? null : el => data.Picture(el, row, out _);
@@ -602,16 +604,17 @@ public static class CardRenderer
         if (!bgPicture && items.All(el => PanelOf(el) == Panel.Auto))
         {
             // nothing chooses a panel: every near-black pixel prints with the black panel
-            using (var g = Graphics.FromImage(bmp)) { g.Clear(Color.White); Draw(g, p, side, w, h, valueOf, Purpose.Print, pictureOf); }
-            FinishForPrint(bmp, color);
-            return bmp;
+            using (var g = Graphics.FromImage(work)) { g.Clear(Color.White); Draw(g, p, side, w, h, valueOf, Purpose.Print, pictureOf); }
+            var page = ToPage(work, dpi);
+            FinishForPrint(page, color);
+            return page;
         }
 
         // Each item is drawn on a see-through layer, which shows which pixels it covers, then laid on the card: the
         // top item at each pixel decides the panel that prints it.
         var panels = new byte[w * h];
         if (bgPicture) Array.Fill(panels, (byte)Panel.Color);
-        using (var g = Graphics.FromImage(bmp))
+        using (var g = Graphics.FromImage(work))
         using (var layer = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
         {
             layer.SetResolution(dpi, dpi);
@@ -636,8 +639,17 @@ public static class CardRenderer
                 g.DrawImage(layer, box, box, GraphicsUnit.Pixel);
             }
         }
+        var bmp = ToPage(work, dpi);
         FinishForPrint(bmp, color, panels);
         return bmp;
+    }
+
+    /// <summary>The 24-bit page of a drawn (opaque) side, pixel for pixel.</summary>
+    static Bitmap ToPage(Bitmap work, int dpi)
+    {
+        var page = work.Clone(new Rectangle(0, 0, work.Width, work.Height), PixelFormat.Format24bppRgb);
+        page.SetResolution(dpi, dpi);
+        return page;
     }
 
     /// <summary>
@@ -702,9 +714,8 @@ public static class CardRenderer
 
         int w = (int)Math.Round(p.Width / 25.4 * dpi), h = (int)Math.Round(p.Height / 25.4 * dpi);
         float mm = dpi / 25.4f;
-        var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
-        bmp.SetResolution(dpi, dpi);
-        using var g = Graphics.FromImage(bmp);
+        using var work = new Bitmap(w, h, PixelFormat.Format32bppPArgb);   // 32-bit: see RenderSide
+        using var g = Graphics.FromImage(work);
         g.Clear(Color.White);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
@@ -728,6 +739,7 @@ public static class CardRenderer
         using (var f = new Font("Arial", 2.5f * mm, GraphicsUnit.Pixel))
         using (var sf = new StringFormat { Alignment = StringAlignment.Center })
             g.DrawString($"CENTER {label}", f, colorBrush, w / 2f, h / 2f + 5 * mm, sf);
-        return bmp;
+        g.Flush();
+        return ToPage(work, dpi);
     }
 }

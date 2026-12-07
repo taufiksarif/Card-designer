@@ -16,7 +16,7 @@ public static class Manual
     public static readonly string[] HelpTopics =
     {
         "start", "design", "text", "pictures", "codes", "layers", "rulers", "library", "fillin", "templates",
-        "numbers", "print", "resume", "merge", "history", "printer", "ribbon", "keys",
+        "numbers", "print", "resume", "merge", "database", "history", "printer", "ribbon", "versions", "keys",
     };
 
     /// <summary>The manual's HTML, with this version filled in.</summary>
