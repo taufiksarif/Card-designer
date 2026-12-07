@@ -79,5 +79,14 @@ public class PrintResultForm : GlassForm
         lastGoodNote.Text = at != "" ? $"card {n}: {at}" : $"card {n} of {sent}";
     }
 
-    void Done(int good) { Good = good; DialogResult = DialogResult.OK; Close(); }
+    bool answered;
+    void Done(int good) { Good = good; answered = true; DialogResult = DialogResult.OK; Close(); }
+
+    /// <summary>Alt+F4 or Esc is not an answer: closing without one would count every card as not printed, so they
+    /// would print again. Only Windows shutting down (or the app ending) closes the window unanswered.</summary>
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (!answered && e.CloseReason is CloseReason.UserClosing or CloseReason.None) { e.Cancel = true; System.Media.SystemSounds.Beep.Play(); }
+        base.OnFormClosing(e);
+    }
 }

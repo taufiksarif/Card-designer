@@ -314,7 +314,6 @@ public class PrintForm : GlassForm
             : $"Cards go straight to this printer, without the Windows print dialog. Preferences: {CardPrinter.Describe(TargetFor(settings, project).Preferences)}" +
               (o.Sides.Length == 2 ? " — for front and back, turn on two-sided printing there." : ".") + " Position moves the card if it prints off-centre (minus: left / up).";
         if (direct) summary.Text += $" · {pc.Printer}";
-        settings.NextCardNumber = o.Start;
         settings.PrintBothSides = o.Sides.Length == 2;
         settings.PrintColor = o.Color switch { CardRenderer.ColorMode.Extra => "extra", CardRenderer.ColorMode.Standard => "standard", _ => "vivid" };
         previewTimer.Stop();
@@ -506,6 +505,9 @@ public class PrintForm : GlassForm
         var control = new CardPrinter.RunControl { Label = i => i >= 0 && i < labels.Length ? labels[i] : "" };
         resumeNote = null;
         var outcome = Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers, control));
+        // a run that failed part-way (printer error, driver crash) still sent some cards: ask about those as for a stop
+        bool failed = outcome == null && control.CardsSent > 0;
+        if (failed) outcome = CardPrinter.Result.Stopped;
         if (outcome is not (CardPrinter.Result.Printed or CardPrinter.Result.Stopped)) { UpdateDialog(); return; }
         bool stopped = outcome == CardPrinter.Result.Stopped;
         int sent = stopped ? control.CardsSent : o.Quantity;
@@ -517,12 +519,14 @@ public class PrintForm : GlassForm
         if (numbered && good > 0)
         {
             string nextRaw = Numbering.RawAt(o.Start, good);
-            number.Text = nextRaw; settings.NextCardNumber = nextRaw;
+            number.Text = nextRaw;
+            settings.NextCardNumber = Numbering.Furthest(settings.NextCardNumber, nextRaw);   // a reprint never moves it back
         }
         string result = !ask ? "printed"
             : good == o.Quantity ? "printed correctly"
             : good == 0 ? "to be printed again"
             : $"{good} of {o.Quantity} printed correctly, {left} to print";
+        if (failed) result = "failed part-way: " + result;
 
         // the print history: which cards went to which printer, and when
         PrintHistory.Add(new PrintHistory.Entry

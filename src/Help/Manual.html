@@ -250,7 +250,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li>Choose <span class="b">Print</span>.</li>
 </ol>
 <p>While the cards print, a window shows which card is going to the printer, with <span class="b">Stop after this card</span> (see <a href="#resume">Stopping and continuing a run</a>). Afterwards, Card Studio asks whether the cards printed correctly.</p>
-<div class="tip">To reprint a damaged card, type its number and print 1 card. <span class="b">History…</span> shows every run and can put one back in the dialog.</div>
+<div class="tip">To reprint a damaged card, type its number and print 1 card. Reprinting an old number never moves the next card number back: next time the dialog still starts after the highest card printed in that series. <span class="b">History…</span> shows every run and can put one back in the dialog.</div>
 </section>
 
 <section id="resume">
@@ -268,6 +268,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li><span class="b">Some printed…:</span> choose the <span class="b">last card that printed correctly</span>. The next number moves on to the card after it, and the print dialog stays open with only the cards that are left.</li>
 <li><span class="b">None printed:</span> the number stays, so the same cards can be printed again.</li>
 </ul>
+<p>The question must be answered: the window can't be closed without choosing. Card Studio also asks when printing failed with an error part-way through, about the cards that had already gone to the printer.</p>
 <h3>Continuing</h3>
 <ol>
 <li>Change the ribbon or load cards, and check the printer is ready.</li>
@@ -287,7 +288,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li>In <span class="b">Print cards → Data merge</span>, choose <span class="b">Spreadsheet…</span> and pick the file.</li>
 <li><span class="b">Rows … to …</span> picks part of the list (up to 500 cards per run). The preview shows the first and last cards with their rows.</li>
 </ol>
-<p>Column names ignore capitals, spaces and punctuation. The checks warn about placeholders that match no column and photo files that can't be found. Old Excel files (<code>.xls</code>) must be saved as <code>.xlsx</code> or CSV first.</p>
+<p>Column names ignore capitals, spaces and punctuation. The checks warn about placeholders that match no column and photo files that can't be found. Dates and numbers from Excel print as Excel shows them (dates in this computer's date format). Old Excel files (<code>.xls</code>) must be saved as <code>.xlsx</code> or CSV first.</p>
 <div class="tip">Turn on <span class="b">Shrink to fit</span> for name fields, so long names still fit their box.</div>
 </section>
 

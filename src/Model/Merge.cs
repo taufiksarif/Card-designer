@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -75,6 +76,8 @@ public static class TableReader
                 shared.Add(string.Concat(si.Descendants(ns + "t").Select(t => t.Value)));
 
         var wb = Load("xl/workbook.xml") ?? throw new UserError("That file is not a valid Excel workbook.");
+        bool date1904 = (string)wb.Root.Element(ns + "workbookPr")?.Attribute("date1904") is "1" or "true";
+        var dateStyles = DateStyles(Load("xl/styles.xml"), ns);
         var rels = Load("xl/_rels/workbook.xml.rels");
         var targets = rels?.Root.Elements(pr + "Relationship").ToDictionary(r => (string)r.Attribute("Id"), r => (string)r.Attribute("Target")) ?? new();
         var result = new List<Sheet>();
@@ -99,6 +102,9 @@ public static class TableReader
                     string v = t == "inlineStr" ? string.Concat(c.Descendants(ns + "t").Select(x => x.Value)) : (string)c.Element(ns + "v") ?? "";
                     if (t == "s" && int.TryParse(v, out var si) && si < shared.Count) v = shared[si];
                     else if (t == "b") v = v == "1" ? "TRUE" : "FALSE";
+                    else if (t == "d") v = DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var iso) ? ShowDate(iso) : v;
+                    else if ((t is null or "n") && v != "")
+                        v = ShowNumber(v, int.TryParse((string)c.Attribute("s"), out var st) && dateStyles.TryGetValue(st, out var kind) ? kind : DateKind.None, date1904);
                     cells[col] = v;
                 }
                 var arr = new string[cells.Count == 0 ? 0 : cells.Keys.Max() + 1];
@@ -109,6 +115,65 @@ public static class TableReader
         }
         if (result.Count == 0) throw new UserError("No sheets with data were found in that workbook.");
         return result;
+    }
+
+    enum DateKind { None, Date, Time }
+
+    /// <summary>The cell styles (index into cellXfs) whose number format shows a date or a time: Excel stores those as
+    /// day numbers (45000 = 15 March 2023), so they are turned back into dates as Excel shows them.</summary>
+    static Dictionary<int, DateKind> DateStyles(XDocument styles, XNamespace ns)
+    {
+        var result = new Dictionary<int, DateKind>();
+        if (styles?.Root == null) return result;
+        var custom = new Dictionary<int, string>();
+        foreach (var f in styles.Root.Element(ns + "numFmts")?.Elements(ns + "numFmt") ?? Enumerable.Empty<XElement>())
+            if (int.TryParse((string)f.Attribute("numFmtId"), out var fid)) custom.TryAdd(fid, (string)f.Attribute("formatCode") ?? "");
+        int i = 0;
+        foreach (var xf in styles.Root.Element(ns + "cellXfs")?.Elements(ns + "xf") ?? Enumerable.Empty<XElement>())
+        {
+            int id = int.TryParse((string)xf.Attribute("numFmtId"), out var n) ? n : 0;
+            var kind = custom.TryGetValue(id, out var code) ? KindOf(code)
+                : id is (>= 14 and <= 17) or 22 or (>= 27 and <= 36) or (>= 50 and <= 58) ? DateKind.Date   // built-in date formats
+                : id is (>= 18 and <= 21) or 45 or 46 or 47 ? DateKind.Time
+                : DateKind.None;
+            if (kind != DateKind.None) result[i] = kind;
+            i++;
+        }
+        return result;
+    }
+
+    static DateKind KindOf(string formatCode)
+    {
+        // drop quoted text, escaped characters, padding and [colour]/[$-locale] parts (not [h] [mm] [ss]), then look
+        // for date or time letters
+        var code = Regex.Replace(formatCode ?? "", @"""[^""]*""|\\.|_.|\*.|\[(?![hms]+\])[^\]]*\]", "", RegexOptions.IgnoreCase)
+            .Split(';')[0].ToLowerInvariant();
+        if (code.Contains("general")) return DateKind.None;
+        bool time = code.Contains('h') || code.Contains('s');
+        bool date = code.IndexOfAny(new[] { 'd', 'y' }) >= 0 || (code.Contains('m') && !time);
+        return date ? DateKind.Date : time ? DateKind.Time : DateKind.None;
+    }
+
+    static string ShowDate(DateTime d) => d.TimeOfDay == TimeSpan.Zero ? d.ToShortDateString() : d.ToString("g");
+
+    /// <summary>A number cell as Excel shows it: a date for date-formatted cells, otherwise without the float noise
+    /// of the stored value (0.1 + 0.2 is stored as 0.30000000000000004).</summary>
+    static string ShowNumber(string raw, DateKind kind, bool date1904)
+    {
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var x)) return raw;
+        if (kind != DateKind.None && x is >= 0 and < 2958466)
+        {
+            try
+            {
+                var d = DateTime.FromOADate(x + (date1904 ? 1462 : 0));
+                d = new DateTime((d.Ticks + TimeSpan.TicksPerSecond / 2) / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond);   // to the second
+                if (kind == DateKind.Time && x < 1) return d.ToShortTimeString();
+                return ShowDate(d);
+            }
+            catch (ArgumentException) { }
+        }
+        if (raw.IndexOfAny(new[] { '.', 'E', 'e' }) < 0) return raw;   // whole numbers stay exactly as stored (long IDs)
+        return x.ToString("G15", CultureInfo.InvariantCulture);
     }
 
     static int ColIndex(string cellRef)

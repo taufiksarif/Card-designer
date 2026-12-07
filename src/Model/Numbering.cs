@@ -13,7 +13,7 @@ public static class Numbering
 {
     public const int MaxQuantity = 500;
     static readonly Regex Token = new(@"\{\{\s*([^}]+?)\s*\}\}", RegexOptions.Compiled);
-    static readonly Regex NumberShape = new(@"^(.*?)(\d+)(\D*)$", RegexOptions.Compiled | RegexOptions.Singleline);
+    static readonly Regex NumberShape = new(@"^(.*?)([0-9]+)([^0-9]*)$", RegexOptions.Compiled | RegexOptions.Singleline);
 
     static string Key(string name) => new string(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
@@ -50,6 +50,19 @@ public static class Numbering
         return p.Prefix + (BigInteger.Parse(p.Digits) + offset).ToString().PadLeft(p.Digits.Length, '0') + p.Suffix;
     }
     public static string At(string start, long offset) => ExpandDates(RawAt(start, offset));
+
+    /// <summary>
+    /// The next card number to remember after printing up to <paramref name="printedUpTo"/>: it only moves forward in
+    /// the same series (same letters before and after the digits), so reprinting an old card never sends the
+    /// sequence back. A number of another series starts that series.
+    /// </summary>
+    public static string Furthest(string current, string printedUpTo)
+    {
+        var a = Parse(current); var b = Parse(printedUpTo);
+        if (b == null) return current;
+        if (a == null || a.Prefix != b.Prefix || a.Suffix != b.Suffix) return printedUpTo.Trim();
+        return BigInteger.Parse(b.Digits) > BigInteger.Parse(a.Digits) ? printedUpTo.Trim() : current;
+    }
 
     public static bool HasCardNoToken(string text) => Token.Matches(text ?? "").Any(m => Key(m.Groups[1].Value) == "cardno");
 

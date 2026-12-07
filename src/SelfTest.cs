@@ -92,6 +92,10 @@ static class SelfTest
         Check(Numbering.At("A-009-X", 1) == "A-010-X", "letters after the digits are kept");
         Check(Numbering.At("JTG{{YY}}-001", 1) == $"JTG{DateTime.Now.Year % 100:00}-002", "date placeholders in card numbers");
         Check(Numbering.Parse("ABC") == null && Numbering.Parse(new string('1', 41)) == null, "bad card numbers are refused");
+        Check(Numbering.Parse("JTG００１") == null && Numbering.Parse("١٢٣") == null && Numbering.At("A٣-007", 1) == "A٣-008", "only 0-9 count as digits (full-width digits don't crash)");
+        Check(Numbering.Furthest("JTG010", "JTG003") == "JTG010" && Numbering.Furthest("JTG010", "JTG011") == "JTG011"
+              && Numbering.Furthest("JTG010", "VIS001") == "VIS001" && Numbering.Furthest("JTG010", "bad") == "JTG010",
+            "the next card number only moves forward in its series (a reprint never sends it back)");
         var numbered = new Project(); numbered.Elements[0].Add(new Element { Type = "text", Text = "No {{card_no}}" });
         Check(Numbering.UsesCardNumber(numbered, new[] { 0 }) && Numbering.Fill("No {{card_no}}", "7") == "No 7", "{{card_no}} counts as the card number everywhere");
         Check(Numbering.ElementValue(new Element { Type = "number", Text = "JTH001" }, "X5") == "X5", "a No. item always shows the card number");
@@ -234,6 +238,28 @@ static class SelfTest
         badge.Elements[0].AddRange(new[] { nameItem, face });
         Check(Numbering.ElementValue(nameItem, "", c => staff.Value(0, c)) == $"Anna · Sales · {DateTime.Now.Year}", "placeholders are filled from the row");
         Check(staff.UsedOn(badge, 0) && !staff.UsedOn(badge, 1), "a side that uses the spreadsheet is known");
+
+        // an Excel workbook: dates are stored as day numbers and decimals as doubles, but read as Excel shows them
+        var xlsxPath = Path.Combine(mergeDir, "dates.xlsx");
+        using (var zip = System.IO.Compression.ZipFile.Open(xlsxPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            void Part(string name, string xml) { using var w = new StreamWriter(zip.CreateEntry(name).Open()); w.Write(xml); }
+            const string xm = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", xr = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+            Part("xl/workbook.xml", $"<workbook xmlns=\"{xm}\" xmlns:r=\"{xr}\"><sheets><sheet name=\"Staff\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+            Part("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"x\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+            Part("xl/styles.xml", $"<styleSheet xmlns=\"{xm}\"><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"[$-409]dd/mm/yyyy\\ hh:mm\"/></numFmts>" +
+                "<cellXfs count=\"4\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\"/><xf numFmtId=\"20\"/></cellXfs></styleSheet>");
+            string Str(string cell, string text) => $"<c r=\"{cell}\" t=\"inlineStr\"><is><t>{text}</t></is></c>";
+            Part("xl/worksheets/sheet1.xml", $"<worksheet xmlns=\"{xm}\"><sheetData>" +
+                $"<row r=\"1\">{Str("A1", "Name")}{Str("B1", "Born")}{Str("C1", "Score")}{Str("D1", "Id")}{Str("E1", "Start")}{Str("F1", "At")}</row>" +
+                $"<row r=\"2\">{Str("A2", "Anna")}<c r=\"B2\" s=\"1\"><v>45000</v></c><c r=\"C2\"><v>0.30000000000000004</v></c><c r=\"D2\"><v>12345678901234567</v></c>" +
+                "<c r=\"E2\" s=\"2\"><v>45000.5</v></c><c r=\"F2\" s=\"3\"><v>0.75</v></c></row></sheetData></worksheet>");
+        }
+        var xl = DataSource.Open(xlsxPath);
+        Check(xl.Value(0, "Born") == new DateTime(2023, 3, 15).ToShortDateString() && xl.Value(0, "Start") == new DateTime(2023, 3, 15, 12, 0, 0).ToString("g")
+              && xl.Value(0, "At") == new DateTime(2000, 1, 1, 18, 0, 0).ToShortTimeString(),
+            $"Excel dates and times are read as dates, not day numbers ({xl.Value(0, "Born")}, {xl.Value(0, "Start")}, {xl.Value(0, "At")})");
+        Check(xl.Value(0, "Score") == "0.3" && xl.Value(0, "Id") == "12345678901234567", $"Excel decimals lose their float noise, long numbers stay whole ({xl.Value(0, "Score")}, {xl.Value(0, "Id")})");
         var annaPic = staff.Picture(face, 0, out _);
         staff.Picture(face, 1, out var picProblem);
         Check(annaPic != null && ReferenceEquals(annaPic, staff.Picture(face, 0, out _)) && picProblem?.Contains("missing.png") == true, "a row's picture file is used (and a missing one reported)");
@@ -885,12 +911,25 @@ static class SelfTest
         bool onDesign = F1(main) && Manual.OpenedForTests == "design";
         Check(onText && onDesign, "F1 opens the manual at the topic for the selected item (text) or the design");
 
+        // "Did the cards print correctly?" can't be closed without an answer (Alt+F4 would count as none printed)
+        using (var ask = new PrintResultForm(5, 5, false, i => "") { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+        {
+            ask.Show(); Application.DoEvents();
+            ask.Close(); Application.DoEvents();
+            bool stays = !ask.IsDisposed && ask.Visible;
+            var allButton = FindAll<FlatButton>(ask).First(bt => bt.Text.StartsWith("All"));
+            typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(allButton, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(stays && (ask.IsDisposed || !ask.Visible) && ask.Good == 5, "the after-printing question stays open until it is answered");
+        }
+
         // a run that only partly printed: the number moves on past the good cards, and the rest stay ready to print
         if (PrinterSettings.InstalledPrinters.Cast<string>().Contains("Microsoft Print to PDF"))
         {
             PrintForm.PrintToFileForTests = Path.Combine(dir, "resume.pdf");
             settings.ThisPc.Printer = "Microsoft Print to PDF";
             PrintResultForm.AnswerForTests = sent => 3;   // "Some printed…", the last good card is card 3
+            settings.NextCardNumber = "JTG001";
             using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
             {
                 pf.Show(); Application.DoEvents();
@@ -905,7 +944,16 @@ static class SelfTest
                     $"after 3 of 5 cards printed, the dialog holds the 2 left, from JTG004 (next {settings.NextCardNumber})");
                 Check(F1(pf) && Manual.OpenedForTests == "resume", "F1 in the print dialog of a run being continued opens Stopping and continuing");
                 Check(hist.Count == historyBefore + 1 && hist[^1].Result == "3 of 5 printed correctly, 2 to print", "the print history says how much of the run printed: " + (hist.Count > 0 ? hist[^1].Result : ""));
-                pf.Close();
+
+                // reprint an old card: the next number stays where the run got to
+                PrintResultForm.AnswerForTests = sent => sent;
+                FindAll<TextBox>(pf).First(t => t.MaxLength == 40).Text = "JTG002";
+                FindAll<NumericUpDown>(pf).First(n => n.Maximum == Numbering.MaxQuantity).Value = 1;
+                Application.DoEvents();
+                Check(settings.NextCardNumber == "JTG004", $"typing a number in the print dialog doesn't change the next number by itself ({settings.NextCardNumber})");
+                Call(pf, "PrintCards"); Application.DoEvents();
+                Check(settings.NextCardNumber == "JTG004", $"reprinting JTG002 doesn't send the next number back (next {settings.NextCardNumber})");
+                if (!pf.IsDisposed) pf.Close();
             }
             PrintResultForm.AnswerForTests = null;
             PrintForm.PrintToFileForTests = null;
