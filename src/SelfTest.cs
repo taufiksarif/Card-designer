@@ -497,7 +497,6 @@ static class SelfTest
 
         // ── Shrink to fit, photo tools, fonts, library, face framing ──
         Bitmap Side0(Project p) => CardRenderer.RenderSide(p, 0, 300, "", CardRenderer.ColorMode.Standard);
-        int DarkIn(Bitmap b, double x, double y, double w, double h) => DarkPixels(b, Box(null, x, y, w, h, b));
         var longWord = new Project();
         longWord.Elements[0].Add(new Element { Type = "text", Text = "SUPERCALIFRAGILISTIC", X = 20, Y = 20, W = 120, H = 40, Size = 30, Color = "#000000" });
         var fitted = longWord.Clone(); fitted.Elements[0][0].AutoFit = true;
