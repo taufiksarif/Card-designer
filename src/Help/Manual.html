@@ -312,6 +312,20 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <div class="tip">Windows 11's print dialog says "This app doesn't support print preview". That's expected: Card Studio shows its own preview in the print dialog, exactly as the cards will print.</div>
 </section>
 
+<section id="ribbon">
+<h2>Black resin and colour</h2>
+<p class="lead">A colour card ribbon (YMCKO) has yellow, magenta and cyan panels for colour, a black resin panel (K) and a clear overlay (O). Choose which one prints each item.</p>
+<p>Colour panels mix their black from the three colours: it is soft and slightly brownish. The resin black is sharp and solid, the best for small text and for barcodes that must scan. The printer driver prints pure black with the resin panel.</p>
+<p>Select a text, card number, QR code, barcode or shape, and under <span class="b">Printing → Print with</span> choose:</p>
+<ul>
+<li><span class="b">Automatic</span> (the default): black and near-black print with the resin, other colours with the colour panels.</li>
+<li><span class="b">Black resin:</span> the item's dark parts print in solid black resin, even a dark blue or grey. The editor shows them black, as they print. Light parts still print in colour.</li>
+<li><span class="b">Colour:</span> only the colour panels, even for black. Use it for a dark colour that should blend with a photo or a background.</li>
+</ul>
+<p>Pictures and background pictures always print with the colour panels, so the dark shadows in a photo keep their detail instead of becoming solid black.</p>
+<div class="warn">For black resin, the ribbon must have a K panel, and the printer driver must print black with it: in the printer's <span class="b">Preferences…</span>, look for a setting such as "black text / barcodes with K panel" or "resin black".</div>
+</section>
+
 <section id="files">
 <h2>Saving, opening and moving designs</h2>
 <ul>
@@ -355,7 +369,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <h3>Colours print paler than on screen</h3>
 <p>Use <span class="b">Vivid</span> or <span class="b">Extra vivid</span> under <span class="b">Colour</span> when printing. Dye-sublimation card printers always print somewhat paler than a screen.</p>
 <h3>A barcode doesn't scan</h3>
-<p>Make it larger, keep it on a plain white area, and check its <span class="b">Type</span> suits your scanner: most scanners read Code 128; Data Matrix and PDF417 need a 2D scanner or a phone.</p>
+<p>Make it larger, keep it on a plain white area, and check its <span class="b">Type</span> suits your scanner: most scanners read Code 128; Data Matrix and PDF417 need a 2D scanner or a phone. Barcodes printed with <a href="#ribbon">black resin</a> scan best.</p>
 <h3>"Fit the face" found no face</h3>
 <p>Use a photo where the face is clear, facing the camera and not too small, or frame it by hand: double-click the photo, then drag and zoom.</p>
 <h3>A font looks different on another computer</h3>

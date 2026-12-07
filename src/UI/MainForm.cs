@@ -1228,6 +1228,22 @@ public class MainForm : GlassForm
             OutlineFields(b, el, "Outline");
         }
 
+        if (el.CanUseBlackRibbon)
+        {
+            // which ribbon panel prints the item: card printers have a sharp resin black (K) besides the colours
+            b.Section("PRINTING");
+            string[] ribbons = { null, Element.RibbonBlack, Element.RibbonColor };
+            var ribbon = new Segmented("Automatic", "Black resin", "Colour");
+            foreach (var rb in ribbon.Buttons) rb.Width = 84;
+            ribbon.Select(Math.Max(0, Array.IndexOf(ribbons, el.Ribbon)));
+            tips.SetToolTip(ribbon.Buttons[0], "Black and near-black print with the printer's black resin panel, other colours with the colour panels");
+            tips.SetToolTip(ribbon.Buttons[1], "The dark parts print in solid black resin: sharp text, and barcodes that scan reliably");
+            tips.SetToolTip(ribbon.Buttons[2], "Only the colour panels, even for black: a softer black that blends with the colours");
+            ribbon.Picked += i => Edit(null, () => el.Ribbon = ribbons[i]);
+            b.Field("Print with", ribbon);
+            b.Help("Black resin needs a ribbon with a K panel (YMCKO) and the printer's \"black with K panel\" setting.");
+        }
+
         b.Section("SIZE & POSITION (mm)");
         NumericUpDown Num(string key, decimal min, decimal max, int decimals = 1)
         {

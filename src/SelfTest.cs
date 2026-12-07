@@ -158,6 +158,38 @@ static class SelfTest
         }
         using (var cal = CardRenderer.Calibration(jumper, "FRONT", Color.Red)) Check(cal.Width == 1011, "alignment test page is card-sized");
 
+        // ribbon panels: pure black prints with the black resin (K) panel, everything else with the colour panels
+        string darkPhoto; using (var dp = new Bitmap(40, 40)) { using (var g = Graphics.FromImage(dp)) g.Clear(Color.FromArgb(20, 20, 20)); using var ms = new MemoryStream(); dp.Save(ms, ImageFormat.Png); darkPhoto = "data:image/png;base64," + Convert.ToBase64String(ms.ToArray()); }
+        var ribbons = new Project { Name = "Ribbons" };
+        ribbons.Elements[0].Add(new Element { Type = "image", Src = darkPhoto, X = 0, Y = 0, W = 100, H = 100 });
+        ribbons.Elements[0].Add(new Element { Type = "shape", ShapeKind = "rect", X = 120, Y = 0, W = 100, H = 100, Fill = "#1a237e", Ribbon = Element.RibbonBlack });
+        ribbons.Elements[0].Add(new Element { Type = "shape", ShapeKind = "rect", X = 240, Y = 0, W = 100, H = 100, Fill = "#101010", Ribbon = Element.RibbonColor });
+        ribbons.Elements[0].Add(new Element { Type = "shape", ShapeKind = "rect", X = 360, Y = 0, W = 100, H = 100, Fill = "#101010" });
+        ribbons.Elements[0].Add(new Element { Type = "shape", ShapeKind = "rect", X = 0, Y = 60, W = 40, H = 40, Fill = "#000000" });
+        ribbons.Elements[0].Add(new Element { Type = "shape", ShapeKind = "rect", X = 120, Y = 150, W = 100, H = 100, Fill = "#c8e6c9", Ribbon = Element.RibbonBlack });
+        using (var rb = CardRenderer.RenderSide(ribbons, 0, 300, "", CardRenderer.ColorMode.Vivid))
+        {
+            Color At(double x, double y) => rb.GetPixel((int)(x / Card.W * rb.Width), (int)(y / Card.H * rb.Height));
+            bool Pure(Color c) => c.R == 0 && c.G == 0 && c.B == 0;
+            var shadow = At(70, 30);
+            Check(!Pure(shadow) && shadow.R <= 40, $"a dark photo prints with the colour panels, not as a black resin block ({shadow.R})");
+            Check(Pure(At(170, 50)), "a navy item set to Black resin prints pure black (black panel)");
+            var colourOnly = At(290, 50);
+            Check(!Pure(colourOnly) && colourOnly.R >= CardRenderer.ColorFloor, "a near-black item set to Colour stays off the black panel");
+            Check(Pure(At(410, 50)) && Pure(At(20, 80)), "automatic near-black still prints with the black panel, also over a photo");
+            var light = At(170, 200);
+            Check(light.G > 150 && !Pure(light), "the light parts of a Black resin item print in colour");
+        }
+        using (var ed = new Bitmap(520, 328))
+        {
+            using (var g = Graphics.FromImage(ed)) CardRenderer.Draw(g, ribbons, 0, 520, 328, el => el.Text, CardRenderer.Purpose.Editor);
+            var navy = ed.GetPixel(170, 50);
+            Check(navy.R == 0 && navy.G == 0 && navy.B == 0, "the editor shows a Black resin item as it prints");
+        }
+        var ribbonsBack = ProjectFile.Parse(ProjectFile.ToJson(ribbons), out _);
+        Check(ribbonsBack.Elements[0][1].Ribbon == Element.RibbonBlack && ribbonsBack.Elements[0][2].Ribbon == Element.RibbonColor && ribbonsBack.Elements[0][3].Ribbon == null
+              && !ProjectFile.ToJson(test).Contains("ribbon"), "the print panel is saved (only when chosen)");
+
         // ── Storage ──
         Storage.SaveCurrent(jumper);
         var loaded = Storage.LoadCurrent(out var recovery, out _);

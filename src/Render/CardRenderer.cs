@@ -77,6 +77,7 @@ public static class CardRenderer
 
     static void DrawElement(Graphics g, Element el, string value, float sx, float sy, float px, Purpose purpose, string picture = null)
     {
+        if (PanelOf(el) == Panel.Black) el = InBlack(el);   // shown as it prints: its dark parts in solid black
         var r = EnterElement(g, el, sx, sy);
         int alpha = (int)Math.Round(Math.Clamp(el.Opacity, 0, 1) * 255);
         if (alpha == 0) return;
@@ -514,6 +515,73 @@ public static class CardRenderer
         g.PixelOffsetMode = offset;
     }
 
+    // ── Ribbon panels ──
+
+    /// <summary>
+    /// Which panel of a card printer's ribbon prints a pixel. Dye-sublimation printers mix colours from the Y, M and C
+    /// panels, which makes a soft, slightly brownish black; their drivers print pure black (0, 0, 0) pixels with the
+    /// resin black (K) panel instead, which is sharp and what barcode scanners read best.
+    /// </summary>
+    public enum Panel : byte { Auto, Color, Black }
+
+    public static Panel PanelOf(Element el) =>
+        el.Type == "image" ? Panel.Color
+        : el.Ribbon == Element.RibbonBlack ? Panel.Black
+        : el.Ribbon == Element.RibbonColor ? Panel.Color
+        : Panel.Auto;
+
+    static bool IsDark(Color c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B < 128;
+
+    /// <summary>An item printed with the black panel: its dark colours become pure black, at full strength (resin
+    /// can't be see-through). Light colours stay as they are and print with the colour panels.</summary>
+    static Element InBlack(Element el)
+    {
+        var b = el.Clone();
+        string Black(string css) => css != null && IsDark(Colors.Parse(css, Color.White)) ? "#000000" : css;
+        b.Color = Black(b.Color); b.Fill = Black(b.Fill); b.Fill2 = Black(b.Fill2); b.Stroke = Black(b.Stroke);
+        b.Opacity = 1;
+        return b;
+    }
+
+    /// <summary>The pixels an element can cover (its turned box and outline), within a w × h picture.</summary>
+    static Rectangle PixelBounds(Element el, float sx, float sy, float px, int w, int h)
+    {
+        double cx = (el.X + el.W / 2) * sx, cy = (el.Y + el.H / 2) * sy, hw = el.W * sx / 2, hh = el.H * sy / 2;
+        double a = el.Angle * Math.PI / 180, cos = Math.Abs(Math.Cos(a)), sin = Math.Abs(Math.Sin(a));
+        double ex = hw * cos + hh * sin, ey = hw * sin + hh * cos, margin = Math.Max(0, el.StrokeWidth) * px + 3;
+        int left = (int)Math.Floor(cx - ex - margin), top = (int)Math.Floor(cy - ey - margin);
+        int right = (int)Math.Ceiling(cx + ex + margin), bottom = (int)Math.Ceiling(cy + ey + margin);
+        return Rectangle.Intersect(Rectangle.FromLTRB(left, top, right, bottom), new Rectangle(0, 0, w, h));
+    }
+
+    /// <summary>Records which panel prints each pixel the element covers (half or more), and turns the dark parts of
+    /// a black-panel item into solid black: its faint edges are dropped, so the resin edge stays sharp.</summary>
+    static unsafe void MarkPanels(Bitmap layer, Rectangle box, byte[] panels, int width, Panel panel)
+    {
+        var data = layer.LockBits(box, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+        try
+        {
+            for (int y = 0; y < box.Height; y++)
+            {
+                byte* row = (byte*)data.Scan0 + y * data.Stride;
+                int at = (box.Y + y) * width + box.X;
+                for (int x = 0; x < box.Width; x++)
+                {
+                    byte* p = row + x * 4;   // B, G, R, A (premultiplied)
+                    int a = p[3];
+                    if (a == 0) continue;
+                    if (panel == Panel.Black && 0.2126 * p[2] + 0.7152 * p[1] + 0.0722 * p[0] < a * 0.5)
+                    {
+                        if (a >= 128) { p[0] = p[1] = p[2] = 0; p[3] = 255; panels[at + x] = (byte)Panel.Black; }
+                        else p[0] = p[1] = p[2] = p[3] = 0;
+                    }
+                    else if (a >= 128) panels[at + x] = (byte)(panel == Panel.Black ? Panel.Color : panel);
+                }
+            }
+        }
+        finally { layer.UnlockBits(data); }
+    }
+
     // ── Pictures for printing ──
 
     /// <summary>Colour settings for dye-sublimation card printers, which print paler than a screen shows.</summary>
@@ -526,13 +594,49 @@ public static class CardRenderer
         int w = Math.Max(1, (int)Math.Round(p.Width / 25.4 * dpi)), h = Math.Max(1, (int)Math.Round(p.Height / 25.4 * dpi));
         var bmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
         bmp.SetResolution(dpi, dpi);
-        using (var g = Graphics.FromImage(bmp))
+        Func<string, string> column = data == null ? null : c => data.Value(row, c);
+        Func<Element, string> valueOf = el => Numbering.ElementValue(el, cardNo, column);
+        Func<Element, string> pictureOf = data == null ? null : el => data.Picture(el, row, out _);
+        var items = p.Elements[side];
+        bool bgPicture = p.BackgroundImage(side) != null;
+        if (!bgPicture && items.All(el => PanelOf(el) == Panel.Auto))
         {
-            g.Clear(Color.White);
-            Func<string, string> column = data == null ? null : c => data.Value(row, c);
-            Draw(g, p, side, w, h, el => Numbering.ElementValue(el, cardNo, column), Purpose.Print, data == null ? null : el => data.Picture(el, row, out _));
+            // nothing chooses a panel: every near-black pixel prints with the black panel
+            using (var g = Graphics.FromImage(bmp)) { g.Clear(Color.White); Draw(g, p, side, w, h, valueOf, Purpose.Print, pictureOf); }
+            FinishForPrint(bmp, color);
+            return bmp;
         }
-        FinishForPrint(bmp, color);
+
+        // Each item is drawn on a see-through layer, which shows which pixels it covers, then laid on the card: the
+        // top item at each pixel decides the panel that prints it.
+        var panels = new byte[w * h];
+        if (bgPicture) Array.Fill(panels, (byte)Panel.Color);
+        using (var g = Graphics.FromImage(bmp))
+        using (var layer = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
+        {
+            layer.SetResolution(dpi, dpi);
+            g.Clear(Color.White);
+            DrawBackground(g, p, side, w, h, Purpose.Print);
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;   // the layer is laid on pixel for pixel
+            g.PixelOffsetMode = PixelOffsetMode.None;
+            g.CompositingMode = CompositingMode.SourceOver;
+            using var lg = Graphics.FromImage(layer);
+            Prepare(lg);
+            var canvas = Card.CanvasSize(p);
+            float sx = w / (float)Card.W, sy = h / (float)Card.H, px = w / canvas.Width;
+            foreach (var el in items)
+            {
+                var box = PixelBounds(el, sx, sy, px, w, h);
+                if (box.Width <= 0 || box.Height <= 0) continue;
+                lg.SetClip(box); lg.Clear(Color.Transparent); lg.ResetClip();
+                var state = lg.Save();
+                try { DrawElement(lg, el, valueOf(el), sx, sy, px, Purpose.Print, pictureOf?.Invoke(el)); }
+                finally { lg.Restore(state); }
+                MarkPanels(layer, box, panels, w, PanelOf(el));
+                g.DrawImage(layer, box, box, GraphicsUnit.Pixel);
+            }
+        }
+        FinishForPrint(bmp, color, panels);
         return bmp;
     }
 
@@ -541,7 +645,10 @@ public static class CardRenderer
     /// colour is stretched away from its own grey). Near-black pixels become pure black, which card printer
     /// drivers can print with the sharp black (K) ribbon panel.
     /// </summary>
-    public static unsafe void FinishForPrint(Bitmap bmp, ColorMode color)
+    /// <param name="panels">Per pixel (row by row), the <see cref="Panel"/> that prints it, or null for automatic
+    /// everywhere: colour pixels are kept off pure black (so the driver doesn't print them with the black panel), and
+    /// black-panel pixels are pure black.</param>
+    public static unsafe void FinishForPrint(Bitmap bmp, ColorMode color, byte[] panels = null)
     {
         (double sat, double gamma)? boost = color switch { ColorMode.Vivid => (1.3, 1.1), ColorMode.Extra => (1.55, 1.25), _ => null };
         // Math.Pow for every pixel was the slow part: the mid-tone factor depends only on the pixel's lightness, so
@@ -567,18 +674,26 @@ public static class CardRenderer
                 {
                     byte* px = row + x * 3;   // B, G, R
                     int b = px[0], gr = px[1], r = px[2];
-                    if (r < 48 && gr < 48 && b < 48) { px[0] = px[1] = px[2] = 0; continue; }
-                    if (lut == null || (r == 255 && gr == 255 && b == 255)) continue;
-                    double rf = r / 255.0, gf = gr / 255.0, bf = b / 255.0, L = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-                    double f = lut[(int)(L * 4096 + 0.5)];
-                    px[2] = Clamp((L + (rf - L) * k) * f);
-                    px[1] = Clamp((L + (gf - L) * k) * f);
-                    px[0] = Clamp((L + (bf - L) * k) * f);
+                    var panel = panels == null ? Panel.Auto : (Panel)panels[y * width + x];
+                    if (panel == Panel.Black || (panel == Panel.Auto && r < 48 && gr < 48 && b < 48)) { px[0] = px[1] = px[2] = 0; continue; }
+                    if (lut != null && !(r == 255 && gr == 255 && b == 255))
+                    {
+                        double rf = r / 255.0, gf = gr / 255.0, bf = b / 255.0, L = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+                        double f = lut[(int)(L * 4096 + 0.5)];
+                        px[2] = Clamp((L + (rf - L) * k) * f);
+                        px[1] = Clamp((L + (gf - L) * k) * f);
+                        px[0] = Clamp((L + (bf - L) * k) * f);
+                    }
+                    // colour-panel pixels never reach pure black: dark photo shadows keep their detail
+                    if (panel == Panel.Color && px[0] < ColorFloor && px[1] < ColorFloor && px[2] < ColorFloor)
+                        px[0] = px[1] = px[2] = ColorFloor;
                 }
             });
         }
         finally { bmp.UnlockBits(data); }
     }
+    /// <summary>The darkest grey a colour-panel pixel prints as (pure black would go to the black panel).</summary>
+    public const byte ColorFloor = 8;
     static byte Clamp(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);
 
     /// <summary>Alignment test: corner and centre targets, drawn at 300 DPI like the cards.</summary>

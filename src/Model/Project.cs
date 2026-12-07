@@ -34,6 +34,12 @@ public sealed class Element
     public bool Grayscale;                   // image: black and white
     public bool AutoFit;                     // text: shrink the font until the text fits its box
     public bool Field;                       // fill-in mode: staff can change this item's content (and nothing else)
+    /// <summary>Which ribbon panel prints the item: null (automatic: near-black prints with the black panel, pictures in
+    /// colour), "black" (its dark parts in solid black resin, K) or "color" (the colour panels only, never K).</summary>
+    public string Ribbon;
+    public const string RibbonBlack = "black", RibbonColor = "color";
+    /// <summary>Pictures always print with the colour panels: resin black is for text, codes and shapes.</summary>
+    public bool CanUseBlackRibbon => Type != "image";
 
     public bool IsText => Type is "text" or "number";
     public bool IsBold => Bold ?? Weight >= 600;
@@ -258,6 +264,7 @@ public static class ProjectFile
             Grayscale = Bool(o["grayscale"]) == true,
             AutoFit = Bool(o["autoFit"]) == true,
             Field = Bool(o["field"]) == true,
+            Ribbon = Str(o["ribbon"]) is Element.RibbonBlack or Element.RibbonColor ? Str(o["ribbon"]) : null,
             Font = Card.FontChoices.Contains(font) || font != null && font.Length is > 0 and <= 100 && font.All(c => char.IsLetterOrDigit(c) || " ,'-".Contains(c)) ? font : Card.DefaultFont,
             Color = Colors.IsColor(Str(o["color"])) ? Str(o["color"]) : "#172224",
             Fill = Colors.IsColor(Str(o["fill"])) ? Str(o["fill"]) : "#dff0e9",
@@ -355,6 +362,7 @@ public static class ProjectFile
         if (e.Grayscale) w.WriteBoolean("grayscale", true);
         if (e.AutoFit) w.WriteBoolean("autoFit", true);
         if (e.Field) w.WriteBoolean("field", true);
+        if (e.Ribbon != null) w.WriteString("ribbon", e.Ribbon);
         if (e.Type == "image" && (e.CropZoom != 1 || e.CropX != 0 || e.CropY != 0)) { w.WriteNumber("cropZoom", Math.Round(e.CropZoom, 4)); w.WriteNumber("cropX", Math.Round(e.CropX, 4)); w.WriteNumber("cropY", Math.Round(e.CropY, 4)); }
         w.WriteEndObject();
     }
