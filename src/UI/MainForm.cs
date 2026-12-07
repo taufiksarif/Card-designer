@@ -303,6 +303,7 @@ public class MainForm : GlassForm
         shortcut.Click += (s, e) => OpenPrint();
         propsContent = new Panel { BackColor = Color.Transparent, Height = 10 };
         propsScroll = new GlassScroll(propsContent) { Location = new Point(4, 70), Size = new Size(288, 300) };
+        propsScroll.Scrolled += () => { tips.Active = false; tips.Active = true; };
         panel.Controls.Add(propsScroll);
         panel.Controls.Add(shortcut);
         panel.Resize += (s, e) =>

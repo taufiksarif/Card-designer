@@ -1200,9 +1200,34 @@ static class SelfTest
             right.Paint -= Watch;
             Log.Add($"{name,-28} rebuilds {main.Rebuilds - rebuilds}   panel paints {right.Paints - paints}   off-screen while painting: {(right.Paints > paints ? styleDuringClick.ToString() : "-")}");
         }
+        ScrollTiming(main, canvas);
         main.Close();
         File.WriteAllLines(Path.Combine(dir, "probe.log"), Log);
         return 0;
+    }
+
+    /// <summary>
+    /// How long one wheel step of the properties panel (a picture's, the longest) takes to draw. Every see-through
+    /// field and label repaints what is behind it, so the glass card behind is drawn once and kept (GlassCard).
+    /// </summary>
+    static void ScrollTiming(MainForm main, CardCanvas canvas)
+    {
+        var pic = new Element { Type = "image", Src = canvas.Project.BackgroundImage(0), X = 300, Y = 140, W = 160, H = 160 };
+        canvas.Project.Elements[0].Add(pic);
+        canvas.Selected = pic;
+        Pump(800);
+        var scroll = FindAll<GlassScroll>(main).First();
+        if (!scroll.Scrollable) { Log.Add("scroll: the panel does not scroll"); return; }
+        var times = new List<double>();
+        main.SmoothChange();
+        for (int k = 0; k < 20; k++)
+        {
+            var t0 = System.Diagnostics.Stopwatch.StartNew();
+            scroll.Wheel(k < 10 ? -120 : 120); main.Update();
+            times.Add(t0.Elapsed.TotalMilliseconds);
+            Application.DoEvents();
+        }
+        Log.Add($"scroll: one wheel step of a picture's properties ({FindAll<Control>(scroll).Count()} controls) takes {times.Average():0.0} ms on average, longest {times.Max():0.0} ms");
     }
 
     /// <summary>Reads the barcode on a picture with ZXing, as a scanner would; null when none is found.</summary>

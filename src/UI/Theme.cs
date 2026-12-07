@@ -477,12 +477,46 @@ public class GlassCard : Panel
         SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Color.Transparent; Padding = new Padding(12);
     }
+    // The card's finished look (what is behind it plus the glass), drawn once: every see-through field and label on
+    // the card repaints the card behind itself, so without this one scroll step of the properties panel drew the
+    // glass and the backdrop some 30 times and scrolling flickered.
+    Bitmap look;
+    (Size size, Point at, Size parent, Theme.Mode theme, bool dark, Color? tint, bool strong, bool shadow, float radius) lookKey;
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (Width <= 0 || Height <= 0) return;
+        var key = (Size, Location, Parent?.Size ?? Size.Empty, Theme.Preference, Theme.Dark, TintOf?.Invoke(), Strong, Shadow, Dpi.S(Radius));
+        if (look == null || !key.Equals(lookKey))
+        {
+            look?.Dispose();
+            look = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(look))
+            {
+                if (Parent != null)
+                {
+                    // What the parent shows behind the card, as WinForms paints a see-through control's background.
+                    g.TranslateTransform(-Left, -Top);
+                    using var pe = new PaintEventArgs(g, Bounds);
+                    InvokePaintBackground(Parent, pe);
+                    InvokePaint(Parent, pe);
+                    g.ResetTransform();
+                }
+                Theme.PaintGlass(g, new RectangleF(3, 2, Width - 7, Height - 8), key.Item9, Strong, key.Item6, Shadow);
+            }
+            lookKey = key;
+        }
+        var r = Rectangle.Intersect(e.ClipRectangle, ClientRectangle);
+        if (r.Width > 0 && r.Height > 0) e.Graphics.DrawImage(look, r, r, GraphicsUnit.Pixel);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Paints++;
-        Theme.PaintGlass(e.Graphics, new RectangleF(3, 2, Width - 7, Height - 8), Dpi.S(Radius), Strong, TintOf?.Invoke(), Shadow);
         base.OnPaint(e);
     }
+
+    protected override void Dispose(bool disposing) { if (disposing) look?.Dispose(); base.Dispose(disposing); }
 }
 
 /// <summary>Rounded opaque card for lists (so they blend in with no square corners).</summary>
@@ -565,10 +599,19 @@ public class GlassScroll : Panel
         else if (r.Bottom > offset + Height) SetOffset(r.Bottom - Height + Dpi.S(8));
     }
 
+    /// <summary>After the content moved (wheel, bar): hide tooltips, which would stay behind or pop up for whatever slides under the pointer.</summary>
+    public event Action Scrolled;
+
+    /// <summary>Where the pointer was when a panel last scrolled. While it hasn't moved since, buttons sliding under it
+    /// don't light up (one lighting up and going dark again as each passes looked like flicker); they do once it moves.</summary>
+    static Point scrolledAt = new(int.MinValue, int.MinValue);
+    public static bool PointerStillSinceScroll => Cursor.Position == scrolledAt;
+
     void SetOffset(int v)
     {
         v = Math.Clamp(v, 0, Max);
         if (v == offset && inner.Top == -v) return;
+        if (v != offset) { scrolledAt = Cursor.Position; Scrolled?.Invoke(); }
         offset = v;
         if (IsHandleCreated && Visible) Native.Frozen(this, () => inner.Top = -v);
         else { inner.Top = -v; Invalidate(true); }
@@ -706,11 +749,12 @@ public class FlatButton : Control
     public void FitWidth(int padding = 26) =>
         Width = Dpi.Unscale(TextRenderer.MeasureText(Text ?? "", Font).Width) + padding + (Icon != null && Height < 40 ? Dpi.Unscale(TextRenderer.MeasureText(Icon, IconFont ?? Font).Width) + 4 : 0);
 
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; if (!Capture) down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { if (!GlassScroll.PointerStillSinceScroll) { hover = true; Invalidate(); } base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { if (hover || down) Invalidate(); hover = false; if (!Capture) down = false; base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { down = true; Invalidate(); } base.OnMouseDown(e); }
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (!hover && !GlassScroll.PointerStillSinceScroll && ClientRectangle.Contains(e.Location)) { hover = true; Invalidate(); }
         if (Capture && (MouseButtons & MouseButtons.Left) != 0) { bool d = ClientRectangle.Contains(e.Location); if (d != down) { down = d; Invalidate(); } }
         base.OnMouseMove(e);
     }
@@ -868,8 +912,9 @@ public class ColorWell : Control
     }
     protected override bool IsInputKey(Keys keyData) => keyData is Keys.Space or Keys.Enter || base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) { e.Handled = true; OnClick(EventArgs.Empty); } base.OnKeyDown(e); }
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { if (!GlassScroll.PointerStillSinceScroll) { hover = true; Invalidate(); } base.OnMouseEnter(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (!hover && !GlassScroll.PointerStillSinceScroll) { hover = true; Invalidate(); } base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e) { if (hover) Invalidate(); hover = false; base.OnMouseLeave(e); }
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e)
