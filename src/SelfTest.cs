@@ -326,6 +326,12 @@ static class SelfTest
 
             // printing chosen rows: the rows become a spreadsheet for the print dialog, then are marked issued
             var ds = db.ToDataSource(new[] { 1, 4 });
+            var jt = Templates.JumperTagForTests();
+            var ojt = new PrintForm.Options("JTH050", 2, new[] { 0 }, CardRenderer.ColorMode.Standard, ds, 0);
+            Check(!PrintForm.Check(jt, ojt).Numbered && ojt.CardNo(0, false) == "JTA02" && ojt.CardNo(1, false) == "JTA05" && PrintForm.Check(jt, ojt).Blocking.Count == 0,
+                "printing database rows, the card number is each row's Serial Number, not the counter");
+            Check(ojt.Label(1, false) == "JTA05 · Cy Ong" && new PrintForm.Options("JTH050", 2, new[] { 0 }, CardRenderer.ColorMode.Standard).Label(1, true) == "JTH051",
+                "cards are called by serial and name when printed from the database, by number otherwise");
             Check(ds.Rows.Count == 2 && ds.Value(0, "Serial Number") == "JTA02" && ds.Value(1, "Employee ID") == "777" && ds.Value(1, "No") == "5" && ds.HasColumn("Name"), "chosen rows print with {{Name}}, {{Employee ID}} and {{Serial Number}}");
             db.MarkIssued(new[] { 4 }, new DateTime(2026, 12, 7));
             Check(db.Rows[4].Status == "issued" && db.Rows[4].Date == "2026-12-07", "printed rows are marked issued (as the database spells it), dated that day");
@@ -373,6 +379,13 @@ static class SelfTest
             Check(dbf.ShownCount == 2, $"the Database window filters by Dept ({dbf.ShownCount})");
             dbf.ClearFilter();
             Check(dbf.ShownCount == 5, "Clear filter shows every row again");
+            bool savedWhilePrinting = false;
+            using (var early = new DatabaseForm((o, d, done) => { done(0, 1); savedWhilePrinting = CardDatabase.Load().Rows[4].Status == "issued"; }, db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                db.Rows[4].Status = "created"; db.Save();
+                early.PrintRows(new List<int> { 4 });
+            }
+            Check(savedWhilePrinting, "printed rows are saved as issued at once, while the print dialog is still open");
             dbf.PrintRows(new List<int> { 0, 1 });
             Check(db.Rows[1].Status == "issued" && db.Rows[1].Date == DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) && CardDatabase.Load().Rows[1].Status == "issued", "rows printed from the Database window are marked issued and saved");
             // one employee's 10 Pin cards: Add rows with the name and ID gives 10 rows in sequence, ready to print
@@ -623,6 +636,25 @@ static class SelfTest
             int qrRow = (int)(200 / Card.H * cb.Height), grey = 0;
             for (int x = 0; x < cb.Width / 2; x++) { var px = cb.GetPixel(x, qrRow); if (px.R is > 20 and < 235) grey++; }
             Check(grey == 0, "QR modules are whole printer dots, with no grey edges");
+
+            // the page for the printer: a CR80 page is 1011 × 639 dots at 300 dpi (213 hundredths of an inch) for a card
+            // drawn 1011 × 638; it must be copied dot for dot, not resampled
+            int Grey(Bitmap b) { int n = 0; for (int y = 0; y < b.Height; y += 2) for (int x = 0; x < b.Width; x += 2) { var px = b.GetPixel(x, y); if (px.R is > 20 and < 235 && Math.Abs(px.R - px.B) < 20) n++; } return n; }
+            using (var page = CardPrinter.FitExactly(cb, 1011, 639))
+            {
+                bool same = true;
+                for (int y = 0; y < cb.Height && same; y += 3) for (int x = 0; x < cb.Width; x += 3) if (cb.GetPixel(x, y).ToArgb() != page.GetPixel(x, y).ToArgb()) { same = false; break; }
+                Check(page.Width == 1011 && page.Height == 639 && same && Grey(page) == 0, $"a card one dot smaller than the printer's page is copied dot for dot, not blurred ({Grey(page)} grey dots)");
+            }
+            using (var page = CardPrinter.FitExactly(cb, 1009, 636)) Check(Grey(page) == 0 && page.GetPixel(0, 0).ToArgb() == cb.GetPixel(1, 1).ToArgb(), "a card a few dots larger than the page is trimmed evenly, not blurred");
+            using (var page = CardPrinter.FitExactly(cb, 2022, 1276)) Check(page.Width == 2022 && Grey(page) > 0, "a page of a really different size is still resized to fit");
+        }
+        using (var red = new Bitmap(100, 60, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+        {
+            using (var g = Graphics.FromImage(red)) g.Clear(Color.FromArgb(200, 30, 40));
+            using var page = CardPrinter.FitExactly(red, 102, 62);
+            Check(new[] { (0, 0), (101, 0), (0, 61), (101, 61), (50, 61) }.All(p => page.GetPixel(p.Item1, p.Item2).ToArgb() == Color.FromArgb(200, 30, 40).ToArgb()),
+                "the spare dots at the page edge take the card's edge colour (no white line)");
         }
 
         // a printer that isn't installed: a plain message, nothing printed
@@ -884,6 +916,15 @@ static class SelfTest
                     while (DateTime.Now < timerWait && print.PreviewsShown == 0) { Application.DoEvents(); Thread.Sleep(20); }
                     Application.DoEvents();
                     Snap(print, Path.Combine(outDir, "print.png"));
+                    // printing rows from the card database: each card shows its row's serial
+                    var pdb = new CardDatabase();
+                    pdb.Add(3, new CardDatabase.Row { Name = "Aisyah Rahman", EmployeeId = "12345600", Type = "Pin Type", Status = "created" });
+                    print.SetData(pdb.ToDataSource(new[] { 0, 1, 2 }));
+                    var dataWait = DateTime.Now.AddSeconds(8); int shownBefore = print.PreviewsShown;
+                    while (DateTime.Now < dataWait && print.PreviewsShown == shownBefore) { Application.DoEvents(); Thread.Sleep(20); }
+                    Application.DoEvents();
+                    Snap(print, Path.Combine(outDir, "print-database.png"));
+                    print.SetData(null);
                 }
                 var installed = CardPrinter.InstalledPrinters();
                 if (installed.Count > 0)
@@ -1270,6 +1311,7 @@ static class SelfTest
                 for (int i = 0; i < 3; i++) cdb.Rows[i].Name = "Person " + (i + 1);
                 var rows = cdb.ToDataSource(new[] { 0, 1, 2 });
                 int firstGood = -1, goodCount = 0;
+                string nextBefore = settings.NextCardNumber;
                 PrintResultForm.AnswerForTests = sent => 2;   // the first 2 of 3 printed correctly
                 using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
@@ -1281,6 +1323,9 @@ static class SelfTest
                     Call(pf, "PrintCards"); Application.DoEvents();
                     if (!pf.IsDisposed) pf.Close();
                 }
+                var dbRun = PrintHistory.Load()[0];   // newest first
+                Check(settings.NextCardNumber == nextBefore && dbRun.First == "JTA01" && dbRun.Last == "JTA03" && dbRun.Start == "",
+                    $"a database run prints the rows' serials and leaves the card counter alone (history {dbRun.First} → {dbRun.Last}, next {settings.NextCardNumber})");
                 Check(firstGood == 0 && goodCount == 2 && cdb.Rows[0].Status == "issued" && cdb.Rows[1].Status == "issued" && cdb.Rows[2].Status == "created",
                     $"printing database rows marks only the cards that printed correctly as issued ({goodCount} from row {firstGood + 1})");
                 using var dbf = new DatabaseForm((o, d, done) => { }, cdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };

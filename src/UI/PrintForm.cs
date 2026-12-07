@@ -195,6 +195,21 @@ public class PrintForm : GlassForm
     public record Options(string Start, int Quantity, int[] Sides, CardRenderer.ColorMode Color, DataSource Data = null, int FirstRow = 0)
     {
         public int RowOf(int card) => FirstRow + card;
+        /// <summary>The cards take their numbers from the spreadsheet (the card database's serials), not the counter.</summary>
+        public bool NumbersFromData => Data?.CardNumberColumn != null;
+        /// <summary>Card i's number: its row's serial, the counter's number (<paramref name="counter"/>), or "".</summary>
+        public string CardNo(int card, bool counter) =>
+            NumbersFromData ? Data.Value(RowOf(card), Data.CardNumberColumn) ?? "" : counter ? Numbering.At(Start, card) : "";
+        /// <summary>What the "which cards printed correctly?" question and the progress window call card i.</summary>
+        public string Label(int card, bool counter)
+        {
+            if (NumbersFromData)
+            {
+                var name = Data.Value(RowOf(card), "Name");
+                return CardNo(card, false) + (string.IsNullOrWhiteSpace(name) ? "" : " · " + name);
+            }
+            return counter ? Numbering.At(Start, card) : Data != null ? $"row {RowOf(card) + 1}" : "";
+        }
     }
     Options Current() => new(number.Text.Trim(), data != null ? (int)(toRow.Value - fromRow.Value + 1) : (int)quantity.Value, frontOnly.Checked ? new[] { 0 } : new[] { 0, 1 },
         extra.Checked ? CardRenderer.ColorMode.Extra : standard.Checked ? CardRenderer.ColorMode.Standard : CardRenderer.ColorMode.Vivid,
@@ -247,9 +262,10 @@ public class PrintForm : GlassForm
     public static Issues Check(Project project, Options o)
     {
         var blocking = new List<string>(); var warnings = new List<string>();
-        bool numbered = Numbering.UsesCardNumber(project, o.Sides);
+        // numbered: the design uses the print dialog's counter (not when each row brings its own serial)
+        bool numbered = Numbering.UsesCardNumber(project, o.Sides) && !o.NumbersFromData;
         if (numbered && Numbering.Parse(o.Start) == null) blocking.Add("Enter a card number that ends in digits, e.g. JTG001");
-        string firstNo = numbered && blocking.Count == 0 ? Numbering.At(o.Start, 0) : "";
+        string firstNo = blocking.Count == 0 ? o.CardNo(0, numbered) : "";
         foreach (var side in o.Sides)
         {
             string label = side == 0 ? "Front" : "Back";
@@ -287,7 +303,8 @@ public class PrintForm : GlassForm
         var o = Current();
         if (o.Data != null && quantity.Value != o.Quantity) { quantity.Maximum = Math.Max(quantity.Maximum, o.Quantity); quantity.Value = o.Quantity; return; }   // shows the rows to print (its change calls back here)
         var (blocking, warnings, numbered) = Check(project, o);
-        string first = numbered && blocking.Count == 0 ? Numbering.At(o.Start, 0) : "", last = numbered && blocking.Count == 0 ? Numbering.At(o.Start, o.Quantity - 1) : "";
+        bool showsNumber = numbered || (o.NumbersFromData && Numbering.UsesCardNumber(project, o.Sides));
+        string first = showsNumber && blocking.Count == 0 ? o.CardNo(0, numbered) : "", last = showsNumber && blocking.Count == 0 ? o.CardNo(o.Quantity - 1, numbered) : "";
         summary.Text = $"{o.Quantity} card{(o.Quantity == 1 ? "" : "s")} · {(o.Sides.Length == 1 ? "front only" : "front and back")}" +
                        (first != "" ? $" · {first}{(o.Quantity > 1 ? $" → {last}" : "")}" : "");
         if (o.Data != null) summary.Text += $" · rows {o.FirstRow + 1}–{o.FirstRow + o.Quantity} of {Path.GetFileName(o.Data.Path)}";
@@ -299,7 +316,9 @@ public class PrintForm : GlassForm
         readinessIssues = issues; readiness.Invalidate();
         readinessTitle.ForeColor = readinessText.ForeColor = issues ? Theme.WarnText : Theme.Accent;
         number.BackColor = numbered && Numbering.Parse(o.Start) == null ? (Theme.Dark ? Color.FromArgb(0x4a, 0x1f, 0x1f) : Color.FromArgb(0xff, 0xe1, 0xde)) : Theme.Input;
-        numberHint.Text = !numbered ? "This design has no card number, so the number is not used."
+        number.Enabled = !o.NumbersFromData;
+        numberHint.Text = o.NumbersFromData ? "Each card shows its row's Serial Number from the database."
+            : !numbered ? "This design has no card number, so the number is not used."
             : Numbering.Parse(o.Start) != null ? $"Next after this print: {Numbering.At(o.Start, o.Quantity)}" : "Use letters followed by digits, e.g. JTG001";
         numberHint.ForeColor = numbered && Numbering.Parse(o.Start) == null ? Theme.Danger : Theme.Muted;
         printButton.Enabled = blocking.Count == 0;
@@ -340,7 +359,7 @@ public class PrintForm : GlassForm
         var cancel = previewCancel = new CancellationTokenSource();
         var snapshot = project.Clone();   // pictures are shared strings: cheap
         var positions = o.Quantity > 1 ? new[] { 0, o.Quantity - 1 } : new[] { 0 };
-        var jobs = positions.SelectMany(i => o.Sides.Select(side => new PreviewJob(i, numbered ? Numbering.At(o.Start, i) : "", side))).ToList();
+        var jobs = positions.SelectMany(i => o.Sides.Select(side => new PreviewJob(i, o.CardNo(i, numbered), side))).ToList();
         var before = previewTask;
         previewTask = Task.Run(() =>
         {
@@ -462,8 +481,8 @@ public class PrintForm : GlassForm
     /// <summary>Prints a run of cards: one page per side, in order, numbered from <c>o.Start</c>.</summary>
     public static CardPrinter.Result PrintRun(IWin32Window owner, Project project, Options o, CardPrinter.Target target, out string[] numbers, CardPrinter.RunControl run = null)
     {
-        bool numbered = Numbering.UsesCardNumber(project, o.Sides);
-        var nums = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : "").ToArray();
+        bool numbered = Numbering.UsesCardNumber(project, o.Sides) && !o.NumbersFromData;
+        var nums = Enumerable.Range(0, o.Quantity).Select(i => o.CardNo(i, numbered)).ToArray();
         numbers = nums;
         // Sides without a card number are the same on every card: draw them once (at the printer's resolution).
         // (and nothing from a spreadsheet)
@@ -480,10 +499,10 @@ public class PrintForm : GlassForm
             }
             return CardRenderer.RenderSide(project, side, dpi, nums[card], o.Color, o.Data, o.RowOf(card));
         }
-        string range = numbered ? (o.Quantity == 1 ? nums[0] : $"{nums[0]} → {nums[^1]}") : "";
+        string range = numbered || o.NumbersFromData ? (o.Quantity == 1 ? nums[0] : $"{nums[0]} → {nums[^1]}") : "";
         run ??= new CardPrinter.RunControl();
         run.PagesPerCard = pagesPerCard;
-        run.Label ??= i => i >= 0 && i < nums.Length ? nums[i] : "";
+        run.Label ??= i => i >= 0 && i < o.Quantity ? o.Label(i, numbered) : "";
         try { return CardPrinter.Print(owner, count, Page, $"Card Studio{(range != "" ? " " + range : "")}", o.Color != CardRenderer.ColorMode.Standard, target, run); }
         finally { foreach (var b in reused.Values) b.Dispose(); }
     }
@@ -505,7 +524,7 @@ public class PrintForm : GlassForm
         if (blocking.Count > 0) { Msg.Error(this, blocking[0]); return; }
         string[] numbers = null;
         StopPreview();   // the preview and the printer use the same pictures: never both at once
-        var labels = Enumerable.Range(0, o.Quantity).Select(i => numbered ? Numbering.At(o.Start, i) : o.Data != null ? $"row {o.RowOf(i) + 1}" : "").ToArray();
+        var labels = Enumerable.Range(0, o.Quantity).Select(i => o.Label(i, numbered)).ToArray();
         var control = new CardPrinter.RunControl { Label = i => i >= 0 && i < labels.Length ? labels[i] : "" };
         resumeNote = null;
         var outcome = Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers, control));
@@ -536,7 +555,8 @@ public class PrintForm : GlassForm
         // the print history: which cards went to which printer, and when
         PrintHistory.Add(new PrintHistory.Entry
         {
-            Time = DateTime.Now, Design = project.Name, Start = o.Start, First = numbered && sent > 0 ? numbers[0] : "", Last = numbered && sent > 0 ? numbers[sent - 1] : "",
+            Time = DateTime.Now, Design = project.Name, Start = o.NumbersFromData ? "" : o.Start,
+            First = (numbered || o.NumbersFromData) && sent > 0 ? numbers[0] : "", Last = (numbered || o.NumbersFromData) && sent > 0 ? numbers[sent - 1] : "",
             Quantity = sent, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
             Printer = settings.ThisPc.Printer == "" ? "chosen in the Windows dialog" : settings.ThisPc.Printer, Computer = Environment.MachineName,
             DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.FirstRow + 1 : 0, Result = result,
@@ -561,9 +581,22 @@ public class PrintForm : GlassForm
         using var f = new HistoryForm();
         if (f.ShowDialog(this) != DialogResult.OK || f.Chosen is not { } run) return;
         // put the run back in the dialog, to print it (or a part of it) again
-        if (run.Start != "") number.Text = run.Start;
+        if (run.Start != "" && number.Enabled) number.Text = run.Start;
         if (data == null) quantity.Value = Math.Clamp(run.Quantity, 1, Numbering.MaxQuantity);
-        else if (run.FirstRow > 0 && run.FirstRow <= data.Rows.Count)
+        else if (data.CardNumberColumn != null)
+        {
+            // rows from the card database: the run's cards are found by their serials among the rows given here
+            int RowOfSerial(string serial) => serial == "" ? -1 : Enumerable.Range(0, data.Rows.Count).FirstOrDefault(r => data.Value(r, data.CardNumberColumn) == serial, -1);
+            int a = RowOfSerial(run.First), b = RowOfSerial(run.Last);
+            if (a < 0 || b < a)
+            {
+                Msg.Info(this, run.First == "" ? "That run can't be found among the rows chosen for this print."
+                    : $"The cards of that run ({run.First}{(run.Last != run.First ? " → " + run.Last : "")}) are not all among the rows chosen for this print.\n\nTo print them again, choose those rows in the Database window, then Print these cards.");
+                return;
+            }
+            toRow.Value = data.Rows.Count; fromRow.Value = a + 1; toRow.Value = b + 1;
+        }
+        else if (run.DataFile == Path.GetFileName(data.Path) && run.FirstRow > 0 && run.FirstRow <= data.Rows.Count)
         {
             toRow.Value = data.Rows.Count; fromRow.Value = run.FirstRow;
             toRow.Value = Math.Min(data.Rows.Count, run.FirstRow + run.Quantity - 1);

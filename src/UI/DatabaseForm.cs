@@ -495,6 +495,8 @@ public class DatabaseForm : GlassForm
             Msg.Info(this, $"Choose at most {Numbering.MaxQuantity} rows to print at once.");
             return;
         }
+        var voided = chosen.Where(i => string.Equals(Db.Rows[i].Status, "Void", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (voided.Count > 0 && !Msg.Confirm(this, $"{(voided.Count == 1 ? "One of the chosen rows is" : $"{voided.Count} of the chosen rows are")} Void: {string.Join(", ", voided.Take(5).Select(Db.SerialAt))}{(voided.Count > 5 ? " …" : "")}.\n\nPrint {(voided.Count == 1 ? "it" : "them")} anyway? Cards that print are marked {Db.Spelling(6, "issued")}.", "Print Void rows")) return;
         PrintRows(chosen);
     }
 
@@ -507,6 +509,10 @@ public class DatabaseForm : GlassForm
             var done = positions.Skip(first).Take(count).ToList();
             Db.MarkIssued(done, DateTime.Today);
             marked += done.Count;
+            // saved at once, while the print dialog is still open: a crash (a printer driver can take the program
+            // down) or a run continued later must not lose which cards were printed
+            try { Db.Save(); }
+            catch (Exception ex) { Msg.Error(this, $"The cards printed, but the database could not be saved: {ex.Message}\n\nMark them {Db.Spelling(6, "issued")} by hand: {Db.SerialAt(done[0])}{(done.Count > 1 ? " → " + Db.SerialAt(done[^1]) : "")}."); }
         });
         if (marked == 0) return;
         Refill();

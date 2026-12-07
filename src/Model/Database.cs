@@ -213,9 +213,17 @@ public sealed class CardDatabase
 
     // ── Data merge: the rows to print, as a spreadsheet the print dialog reads ──
 
-    public DataSource ToDataSource(IReadOnlyList<int> positions) =>
-        DataSource.FromRows(Path.Combine(Dir, "Card database"), SheetName, Headers.ToList(),
+    public const string DataName = "Card database";
+
+    /// <summary>The rows to print, as the print dialog's spreadsheet. Each card's number is its Serial Number, so a
+    /// card-number item (the Jumper Tag's "Serial number") prints the row's serial, not the print dialog's counter.</summary>
+    public DataSource ToDataSource(IReadOnlyList<int> positions)
+    {
+        var d = DataSource.FromRows(Path.Combine(Dir, DataName), SheetName, Headers.ToList(),
             positions.Select(i => Enumerable.Range(0, Headers.Length).Select(c => Cell(i, c)).ToArray()).ToList());
+        d.CardNumberColumn = Headers[1];
+        return d;
+    }
 
     /// <summary>Marks printed rows issued, dated today.</summary>
     public void MarkIssued(IEnumerable<int> positions, DateTime day)

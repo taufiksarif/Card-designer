@@ -192,6 +192,9 @@ public static class TableReader
 public sealed class DataSource
 {
     public string Path, SheetName;
+    /// <summary>The column that gives each card its number (the card database's Serial Number), or null: then a
+    /// card-number item shows the print dialog's counter.</summary>
+    public string CardNumberColumn;
     public List<string> Headers;
     public List<string[]> Rows;
     readonly Dictionary<string, int> columns = new();

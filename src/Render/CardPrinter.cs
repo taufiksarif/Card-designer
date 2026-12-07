@@ -192,28 +192,69 @@ public static class CardPrinter
         g.DrawImage(exact, new Rectangle(0, 0, width, height), 0, 0, width, height, GraphicsUnit.Pixel);
     }
 
-    /// <summary>Resizes a picture (only when the printer's page isn't exactly its size), with high-quality filtering.</summary>
-    static Bitmap FitExactly(Bitmap source, int width, int height)
+    /// <summary>The page for the printer: the picture dot for dot when the page is its size or only a few dots
+    /// bigger or smaller, otherwise resized with high-quality filtering.</summary>
+    /// <remarks>Drivers give paper sizes in whole hundredths of an inch, so a card's page is rarely exactly the size it
+    /// was drawn at: 54 mm is 212.6 hundredths, listed as 213, so a CR80 page is 639 dots high at 300 dpi for a card
+    /// drawn 638 high. Resizing by that one dot blurred every edge (barcodes, QR codes, text), and black edges that were
+    /// no longer pure black printed with the colour panels instead of the black one. A difference that small (well
+    /// under 0.5 mm) is made up by repeating the edge rows and columns, or by trimming them, centred.</remarks>
+    public static Bitmap FitExactly(Bitmap source, int width, int height)
     {
-        var bitmap = new Bitmap(Math.Max(1, width), Math.Max(1, height), PixelFormat.Format24bppRgb);
+        width = Math.Max(1, width); height = Math.Max(1, height);
+        var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
         using var g = Graphics.FromImage(bitmap);
         g.Clear(Color.White);
-        if (source.Width == width && source.Height == height)
+        int dx = width - source.Width, dy = height - source.Height;
+        if (Math.Abs(dx) <= Slack(width) && Math.Abs(dy) <= Slack(height))
         {
+            int ox = dx / 2, oy = dy / 2;   // centred; negative trims
             g.CompositingMode = CompositingMode.SourceCopy;
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.DrawImage(source, new Rectangle(ox, oy, source.Width, source.Height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel);
+            g.Flush();
+            FillEdges(bitmap, Math.Max(0, ox), Math.Max(0, oy), Math.Min(width, ox + source.Width) - 1, Math.Min(height, oy + source.Height) - 1);
+            return bitmap;
         }
-        else
-        {
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.CompositingQuality = CompositingQuality.HighQuality;
-        }
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
         using var attributes = new ImageAttributes();
         attributes.SetWrapMode(WrapMode.TileFlipXY);   // no pale fringe along the card edges
         g.DrawImage(source, new Rectangle(0, 0, width, height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
         return bitmap;
+    }
+
+    /// <summary>How many dots a page may differ from the picture and still take it dot for dot: about 1 %.</summary>
+    static int Slack(int size) => Math.Max(4, size / 100);
+
+    /// <summary>Fills the dots outside the copied picture (left, top, right, bottom are the picture's first and last
+    /// dots on the page) with its nearest edge row or column, so a card's background reaches the page edge.</summary>
+    static void FillEdges(Bitmap b, int left, int top, int right, int bottom)
+    {
+        if (left == 0 && top == 0 && right == b.Width - 1 && bottom == b.Height - 1) return;
+        var rect = new Rectangle(0, 0, b.Width, b.Height);
+        var d = b.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+        try
+        {
+            int stride = d.Stride;
+            var bytes = new byte[stride * b.Height];
+            Marshal.Copy(d.Scan0, bytes, 0, bytes.Length);
+            for (int y = 0; y < b.Height; y++)
+            {
+                int from = Math.Clamp(y, top, bottom);
+                if (from != y) Buffer.BlockCopy(bytes, from * stride, bytes, y * stride, b.Width * 3);
+            }
+            for (int y = 0; y < b.Height; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < left; x++) Buffer.BlockCopy(bytes, row + left * 3, bytes, row + x * 3, 3);
+                for (int x = right + 1; x < b.Width; x++) Buffer.BlockCopy(bytes, row + right * 3, bytes, row + x * 3, 3);
+            }
+            Marshal.Copy(bytes, 0, d.Scan0, bytes.Length);
+        }
+        finally { b.UnlockBits(d); }
     }
 
     // ── The printer driver's own settings (DEVMODE) ──
