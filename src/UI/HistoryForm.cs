@@ -30,7 +30,7 @@ public class HistoryForm : GlassForm
             var item = new ListViewItem(new[]
             {
                 r.Time == DateTime.MinValue ? "" : r.Time.ToString("g"), r.Design, r.Cards,
-                r.DataFile == "" ? r.Numbers : (r.First == "" ? "" : r.Numbers + " · ") + $"{r.DataFile}, rows {r.FirstRow}–{r.FirstRow + r.Quantity - 1}", r.Sides, r.Printer, r.Result,
+                r.DataFile == "" ? r.Numbers : (r.First == "" ? "" : r.Numbers + " · ") + $"{r.DataFile}, rows {r.Rows}", r.Sides, r.Printer, r.Result,
             }) { Tag = r };
             list.Items.Add(item);
         }

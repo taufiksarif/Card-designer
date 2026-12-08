@@ -24,8 +24,8 @@ public class DatabaseForm : GlassForm
     bool filling;
     const string All = "All";
 
-    /// <param name="print">Opens the print dialog with rows to print; the callback gets the first row (0-based, in
-    /// the rows given) and how many from there printed correctly.</param>
+    /// <param name="print">Opens the print dialog with rows to print; the callback gets the rows (0-based, in the
+    /// rows given) that printed correctly, wherever they are in the run.</param>
     public DatabaseForm(Action<IWin32Window, DataSource, Action<IReadOnlyList<int>>> print, CardDatabase db = null)
     {
         this.print = print;

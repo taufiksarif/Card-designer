@@ -277,7 +277,8 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li>The print dialog shows <span class="b">Continue the run</span> with the cards that are left. Choose <span class="b">Print</span>.</li>
 </ol>
 <div class="warn">If the printer itself stopped with an error, also clear the job in Windows (<span class="b">Settings → Bluetooth &amp; devices → Printers &amp; scanners</span> → the printer → <span class="b">Open print queue</span>) before continuing, or the old job may print again when the printer is ready.</div>
-<p>When the cards left follow one another, the card number (or the rows, with a spreadsheet) moves to the first of them. When they are here and there, the dialog lists them by name and the number and rows are fixed until they print; opening the history or another spreadsheet starts afresh. The <a href="#history">print history</a> records how much of each run printed.</p>
+<p>When the cards left follow one another, the card number (or the rows, with a spreadsheet) moves to the first of them. When they are here and there, the dialog lists them by name and the number and rows are fixed until they print; opening another spreadsheet starts afresh. The <a href="#history">print history</a> records how much of each run printed, and choosing such a run there prints just those cards again.</p>
+<p>If the cards left are ones the card number has already moved past (card 3 spoilt, cards 4–10 fine), or spreadsheet rows, only the print dialog still holds them: closing it asks first, because they would not come back by themselves. Cards from the <a href="#database">card database</a> stay not issued, so they can be chosen there again.</p>
 </section>
 
 <section id="merge">

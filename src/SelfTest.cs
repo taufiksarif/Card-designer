@@ -1339,9 +1339,15 @@ static class SelfTest
                 Check(!pf.IsDisposed && settings.NextCardNumber == "JTG030" && picked != null && picked.SequenceEqual(new[] { 2, 6 })
                       && FindAll<Caption>(pf).Any(c => c.Text.Contains("JTG022") && c.Text.Contains("JTG026")),
                     $"after cards 3 and 7 of 10 misprinted, the dialog holds just JTG022 and JTG026 (next {settings.NextCardNumber})");
+                var leftOnClose = (string)typeof(PrintForm).GetField("leftOnClose", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(pf);
+                Check(leftOnClose != null && leftOnClose.Contains("JTG022") && leftOnClose.Contains("JTG026"),
+                    $"closing the print dialog with misprints the number has moved past asks first ({leftOnClose ?? "no question"})");
                 PrintResultForm.FailedForTests = sent => Array.Empty<int>();
                 Call(pf, "PrintCards"); Application.DoEvents();
                 Check(pf.IsDisposed || !pf.Visible, "printing the two misprinted cards again finishes the run");
+                var reprint = PrintHistory.Load()[0];
+                Check(reprint.Start == "JTG022" && reprint.Places != null && reprint.Places.SequenceEqual(new[] { 0, 4 }) && reprint.Numbers == "JTG022, JTG026",
+                    $"the history keeps the reprint as just those cards, so History… prints the same ones (start {reprint.Start}, places {string.Join(",", reprint.Places ?? Array.Empty<int>())}, {reprint.Numbers})");
                 Check(settings.NextCardNumber == "JTG030" && PrintHistory.Load()[0].First == "JTG022" && PrintHistory.Load()[0].Last == "JTG026",
                     $"the reprint is JTG022 and JTG026 and the next number stays JTG030 ({PrintHistory.Load()[0].First} → {PrintHistory.Load()[0].Last}, next {settings.NextCardNumber})");
             }

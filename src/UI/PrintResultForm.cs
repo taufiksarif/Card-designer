@@ -18,7 +18,7 @@ public class PrintResultForm : GlassForm
     public List<int> Good { get; private set; } = new();
 
     readonly int sent;
-    readonly CheckedListBox list;
+    readonly TickList list;
     readonly Panel some;
     readonly Caption footnote, someNote;
     const int SomeHeight = 214;
@@ -60,16 +60,16 @@ public class PrintResultForm : GlassForm
         // some printed: every card sent, ticked; untick the ones that came out wrong
         some = new Panel { Location = new Point(24, 158), Size = new Size(452, SomeHeight), BackColor = Color.Transparent, Visible = false };
         some.Controls.Add(new Caption("Untick the cards that did not print correctly:", Theme.UiFont).At(0, 4));
-        list = new CheckedListBox { Location = new Point(0, 26), Size = new Size(452, 146), CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle, IntegralHeight = false };
+        list = new TickList { Location = new Point(0, 26), Size = new Size(452, 146) };
         for (int i = 0; i < sent; i++)
         {
             var name = label(i);
-            list.Items.Add($"Card {i + 1}{(name != "" ? " · " + name : "")}", true);
+            list.Add($"Card {i + 1}{(name != "" ? " · " + name : "")}");
         }
         someNote = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(0, 184), Size = new Size(310, 18) };
         var ok = new FlatButton("OK") { Primary = true, Location = new Point(372, 178), Size = new Size(80, 30) };
-        ok.Click += (s, e) => Done(Enumerable.Range(0, sent).Where(i => list.GetItemChecked(i)).ToList());
-        list.ItemCheck += (s, e) => BeginInvoke(SyncNote);
+        ok.Click += (s, e) => Done(list.TickedIndices());
+        list.TicksChanged += SyncNote;
         some.Controls.AddRange(new Control[] { list, someNote, ok });
         Controls.Add(some);
         someButton.Click += (s, e) => ShowList();
@@ -90,20 +90,25 @@ public class PrintResultForm : GlassForm
         some.Visible = true;
         int grow = Dpi.S(SomeHeight - 40);
         footnote.Top += grow;
+        var before = Bounds;
         ClientSize = new Size(ClientSize.Width, ClientSize.Height + grow);
+        // the window grew downwards: keep it whole on its screen (above the taskbar); a window placed off-screen
+        // (tests) stays where it is
+        var area = Screen.FromControl(this).WorkingArea;
+        if (area.IntersectsWith(before)) Location = new Point(Math.Clamp(Left, area.Left, Math.Max(area.Left, area.Right - Width)), Math.Clamp(Top, area.Top, Math.Max(area.Top, area.Bottom - Height)));
         SyncNote();
         list.Focus();
     }
 
     /// <summary>Unticks a card in the list, as a click does (tests).</summary>
-    public void UntickForTests(int card) { ShowList(); list.SetItemChecked(card, false); SyncNote(); }
+    public void UntickForTests(int card) { ShowList(); list.SetTicked(card, false); }
 
     /// <summary>Presses OK under the list (tests).</summary>
-    public void OkForTests() => Done(Enumerable.Range(0, sent).Where(i => list.GetItemChecked(i)).ToList());
+    public void OkForTests() => Done(list.TickedIndices());
 
     void SyncNote()
     {
-        int bad = sent - list.CheckedIndices.Count;
+        int bad = sent - list.TickedIndices().Count;
         someNote.Text = bad == 0 ? "All ticked: every card printed." : $"{bad} card{(bad == 1 ? "" : "s")} to print again, {sent - bad} printed.";
     }
 
@@ -117,4 +122,69 @@ public class PrintResultForm : GlassForm
         if (!answered && e.CloseReason is CloseReason.UserClosing or CloseReason.None) { e.Cancel = true; System.Media.SystemSounds.Beep.Play(); }
         base.OnFormClosing(e);
     }
+}
+
+/// <summary>A list of cards, each with a themed tick box (all ticked to start): a click or Space ticks or unticks
+/// the card. Drawn by hand so the boxes follow the theme (AccentFill and a white tick when ticked, Input with a
+/// Muted outline when not), which the native check boxes of a CheckedListBox don't.</summary>
+sealed class TickList : ListBox
+{
+    readonly List<bool> ticks = new();
+    public event Action TicksChanged;
+
+    public TickList()
+    {
+        DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Dpi.S(26); BorderStyle = BorderStyle.None; IntegralHeight = false;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+    }
+
+    public void Add(string text) { ticks.Add(true); Items.Add(text); }
+    public bool IsTicked(int i) => ticks[i];
+    public List<int> TickedIndices() => Enumerable.Range(0, ticks.Count).Where(i => ticks[i]).ToList();
+    public void SetTicked(int i, bool on)
+    {
+        if (i < 0 || i >= ticks.Count || ticks[i] == on) return;
+        ticks[i] = on;
+        Invalidate(GetItemRectangle(i));
+        TicksChanged?.Invoke();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        int i = IndexFromPoint(e.Location);
+        if (e.Button == MouseButtons.Left && i >= 0 && GetItemRectangle(i).Contains(e.Location)) SetTicked(i, !ticks[i]);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Space && SelectedIndex >= 0) { SetTicked(SelectedIndex, !ticks[SelectedIndex]); e.Handled = e.SuppressKeyPress = true; return; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        var g = e.Graphics;
+        var b = e.Bounds;
+        using (var bg = new SolidBrush(Theme.Surface)) g.FillRectangle(bg, b);
+        if (e.Index < 0 || e.Index >= Items.Count) return;
+        bool sel = (e.State & DrawItemState.Selected) != 0, on = ticks[e.Index];
+        if (sel && Focused) using (var hover = new SolidBrush(Theme.Hover)) g.FillRectangle(hover, b);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        float size = Dpi.S(16f);
+        var box = new RectangleF(b.X + Dpi.S(8), b.Y + (b.Height - size) / 2, size, size);
+        using (var path = Theme.Round(box, Dpi.S(4f)))
+        {
+            using (var fill = new SolidBrush(on ? Theme.AccentFill : Theme.Input)) g.FillPath(fill, path);
+            if (!on) using (var pen = new Pen(Theme.Muted, Dpi.S(1.2f))) g.DrawPath(pen, path);
+        }
+        if (on)
+            using (var pen = new Pen(Theme.OnAccent, Dpi.S(1.8f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
+                g.DrawLines(pen, new[] { new PointF(box.X + size * 0.24f, box.Y + size * 0.52f), new PointF(box.X + size * 0.43f, box.Y + size * 0.70f), new PointF(box.X + size * 0.77f, box.Y + size * 0.32f) });
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+        TextRenderer.DrawText(g, Items[e.Index].ToString(), Theme.UiFont, new Rectangle(b.X + Dpi.S(32), b.Y, b.Width - Dpi.S(36), b.Height), on ? Theme.Text : Theme.Muted, flags);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { using var b = new SolidBrush(Theme.Surface); e.Graphics.FillRectangle(b, ClientRectangle); }
 }

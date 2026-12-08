@@ -523,12 +523,24 @@ public class PrintForm : GlassForm
 
     public override string HelpTopic => resumeNote != null ? "resume" : "print";
 
-    /// <summary>After a run from a spreadsheet: the spreadsheet, the first row (0-based) and how many rows from there
-    /// printed correctly (the card database marks them issued).</summary>
+    /// <summary>After a run from a spreadsheet: the spreadsheet and the rows (0-based, wherever they are in the run)
+    /// that printed correctly (the card database marks them issued).</summary>
     public event Action<DataSource, IReadOnlyList<int>> RowsPrinted;
 
     /// <summary>Shown in the readiness box after a run that didn't fully print: the rest is ready to print.</summary>
     string resumeNote;
+
+    /// <summary>After a run: the cards left to print again that only this dialog still holds (the card number has
+    /// moved on past them, or they are spreadsheet rows), named; closing asks first. Null: nothing would be lost.</summary>
+    string leftOnClose;
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (leftOnClose != null && DialogResult != DialogResult.OK && e.CloseReason == CloseReason.UserClosing
+            && !Msg.Confirm(this, $"{leftOnClose} still to be printed again, and only this window holds them: the card number has already moved on past them.\n\nClose anyway? They will not be printed.", "Cards left to print"))
+            e.Cancel = true;
+        base.OnFormClosing(e);
+    }
 
     void PrintCards()
     {
@@ -540,7 +552,7 @@ public class PrintForm : GlassForm
         StopPreview();   // the preview and the printer use the same pictures: never both at once
         var labels = Enumerable.Range(0, o.Quantity).Select(i => o.Label(i, numbered)).ToArray();
         var control = new CardPrinter.RunControl { Label = i => i >= 0 && i < labels.Length ? labels[i] : "" };
-        resumeNote = null;
+        resumeNote = null; leftOnClose = null;
         var outcome = Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers, control));
         // a run that failed part-way (printer error, driver crash) still sent some cards: ask about those as for a stop
         bool failed = outcome == null && control.CardsSent > 0;
@@ -568,11 +580,13 @@ public class PrintForm : GlassForm
         // the print history: which cards went to which printer, and when
         PrintHistory.Add(new PrintHistory.Entry
         {
-            Time = DateTime.Now, Design = project.Name, Start = o.NumbersFromData ? "" : o.Start,
+            Time = DateTime.Now, Design = project.Name, Start = o.NumbersFromData ? "" : o.Pick != null && numbered ? Numbering.RawAt(o.Start, o.Place(0)) : o.Start,
             First = (numbered || o.NumbersFromData) && sent > 0 ? numbers[0] : "", Last = (numbered || o.NumbersFromData) && sent > 0 ? numbers[sent - 1] : "",
             Quantity = sent, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
             Printer = settings.ThisPc.Printer == "" ? "chosen in the Windows dialog" : settings.ThisPc.Printer, Computer = Environment.MachineName,
             DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.RowOf(0) + 1 : 0, Result = result,
+            // a run here and there: its first card and each card's place after it, so History… can print the same cards
+            Places = o.Pick != null && sent > 1 ? Enumerable.Range(0, sent).Select(i => o.Place(i) - o.Place(0)).ToArray() : null,
         });
         settings.Save();
         if (left == 0) { pick = null; DialogResult = DialogResult.OK; Close(); return; }
@@ -603,6 +617,11 @@ public class PrintForm : GlassForm
         string which = again.Count == 1 ? Name(again[0])
             : inOrder ? $"{Name(again[0])} → {Name(again[^1])}"
             : string.Join(", ", again.Take(4).Select(Name)) + (again.Count > 4 ? $" and {again.Count - 4} more" : "");
+        // cards behind the new next number (or spreadsheet rows) are lost if the dialog closes now; the card database
+        // keeps the rows that didn't print as not issued, and a stopped run's rest starts at the next number anyway
+        bool behind = numbered && good.Count > 0 && again[0] < good.Max();
+        if (behind || pick != null || (o.Data != null && !o.NumbersFromData))
+            leftOnClose = again.Count == 1 ? Name(again[0]) + " is" : $"{again.Count} cards ({which}) are";
         resumeNote = good.Count == 0 ? $"Nothing was marked as printed: the same {o.Quantity} card{(o.Quantity == 1 ? "" : "s")} are ready to print again."
             : $"{good.Count} of {o.Quantity} cards printed. {left} to print again ({which}): load cards or change the ribbon, then print.";
         UpdateDialog();
@@ -619,15 +638,17 @@ public class PrintForm : GlassForm
         using var f = new HistoryForm();
         if (f.ShowDialog(this) != DialogResult.OK || f.Chosen is not { } run) return;
         pick = null; resumeNote = null;
-        // put the run back in the dialog, to print it (or a part of it) again
-        if (run.Start != "" && number.Enabled) number.Text = run.Start;
+        // a run of cards here and there (misprints printed again) comes back as just those cards
+        var places = run.Places is { Length: > 1 } ps && ps.Length == run.Quantity && ps[0] == 0 ? ps : null;
+        // put the run back in the dialog, to print it (or a part of it) again (number.Enabled may still be off from a pick)
+        if (run.Start != "" && data?.CardNumberColumn == null) number.Text = run.Start;
         if (data == null) quantity.Value = Math.Clamp(run.Quantity, 1, Numbering.MaxQuantity);
         else if (data.CardNumberColumn != null)
         {
             // rows from the card database: the run's cards are found by their serials among the rows given here
             int RowOfSerial(string serial) => serial == "" ? -1 : Enumerable.Range(0, data.Rows.Count).FirstOrDefault(r => data.Value(r, data.CardNumberColumn) == serial, -1);
             int a = RowOfSerial(run.First), b = RowOfSerial(run.Last);
-            if (a < 0 || b < a)
+            if (a < 0 || b < a || places != null && b - a != places[^1])
             {
                 Msg.Info(this, run.First == "" ? "That run can't be found among the rows chosen for this print."
                     : $"The cards of that run ({run.First}{(run.Last != run.First ? " → " + run.Last : "")}) are not all among the rows chosen for this print.\n\nTo print them again, choose those rows in the Database window, then Print these cards.");
@@ -637,9 +658,12 @@ public class PrintForm : GlassForm
         }
         else if (run.DataFile == Path.GetFileName(data.Path) && run.FirstRow > 0 && run.FirstRow <= data.Rows.Count)
         {
+            if (places != null && run.FirstRow + places[^1] > data.Rows.Count) places = null;   // the spreadsheet is shorter now
             toRow.Value = data.Rows.Count; fromRow.Value = run.FirstRow;
-            toRow.Value = Math.Min(data.Rows.Count, run.FirstRow + run.Quantity - 1);
+            toRow.Value = Math.Min(data.Rows.Count, run.FirstRow + (places?[^1] ?? run.Quantity - 1));
         }
+        else places = null;   // another spreadsheet: the rows are chosen afresh
+        pick = places;
         (run.Sides == "front only" ? frontOnly : bothSides).Checked = true;
         UpdateDialog();
         number.Focus();
