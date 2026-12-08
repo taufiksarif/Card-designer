@@ -30,18 +30,33 @@ public static class PrintHistory
 
     public static void Add(Entry e)
     {
-        try
-        {
-            var o = new JsonObject
-            {
-                ["time"] = e.Time.ToString("o", CultureInfo.InvariantCulture), ["design"] = e.Design, ["start"] = e.Start, ["first"] = e.First,
-                ["last"] = e.Last, ["quantity"] = e.Quantity, ["sides"] = e.Sides, ["printer"] = e.Printer, ["computer"] = e.Computer,
-                ["dataFile"] = e.DataFile, ["firstRow"] = e.FirstRow, ["result"] = e.Result,
-            };
-            if (e.Places != null) o["places"] = new JsonArray(e.Places.Select(p => (JsonNode)p).ToArray());   // only for a run here and there
-            File.AppendAllText(FilePath, o.ToJsonString() + Environment.NewLine);
-        }
+        try { File.AppendAllText(FilePath, ToJson(e).ToJsonString() + Environment.NewLine); }
         catch { }   // the log never stops a print
+    }
+
+    public static JsonObject ToJson(Entry e)
+    {
+        var o = new JsonObject
+        {
+            ["time"] = e.Time.ToString("o", CultureInfo.InvariantCulture), ["design"] = e.Design, ["start"] = e.Start, ["first"] = e.First,
+            ["last"] = e.Last, ["quantity"] = e.Quantity, ["sides"] = e.Sides, ["printer"] = e.Printer, ["computer"] = e.Computer,
+            ["dataFile"] = e.DataFile, ["firstRow"] = e.FirstRow, ["result"] = e.Result,
+        };
+        if (e.Places != null) o["places"] = new JsonArray(e.Places.Select(p => (JsonNode)p).ToArray());   // only for a run here and there
+        return o;
+    }
+
+    public static Entry FromJson(JsonObject o)
+    {
+        string S(string k) => o[k] is JsonValue v && v.TryGetValue(out string s) ? s ?? "" : "";
+        int I(string k) => o[k] is JsonValue v && v.TryGetValue(out int n) ? n : 0;
+        return new Entry
+        {
+            Time = DateTime.TryParse(S("time"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime() : DateTime.MinValue,
+            Design = S("design"), Start = S("start"), First = S("first"), Last = S("last"), Quantity = I("quantity"), Sides = S("sides"),
+            Printer = S("printer"), Computer = S("computer"), DataFile = S("dataFile"), FirstRow = I("firstRow"), Result = S("result"),
+            Places = o["places"] is JsonArray a ? a.Select(n => n is JsonValue v && v.TryGetValue(out int p) ? p : -1).ToArray() is var ps && ps.Length > 0 && ps.All(p => p >= 0) ? ps : null : null,
+        };
     }
 
     /// <summary>The runs, newest first.</summary>
@@ -57,15 +72,7 @@ public static class PrintHistory
                 try
                 {
                     if (JsonNode.Parse(line) is not JsonObject o) continue;
-                    string S(string k) => o[k] is JsonValue v && v.TryGetValue(out string s) ? s : "";
-                    int I(string k) => o[k] is JsonValue v && v.TryGetValue(out int n) ? n : 0;
-                    list.Add(new Entry
-                    {
-                        Time = DateTime.TryParse(S("time"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime() : DateTime.MinValue,
-                        Design = S("design"), Start = S("start"), First = S("first"), Last = S("last"), Quantity = I("quantity"), Sides = S("sides"),
-                        Printer = S("printer"), Computer = S("computer"), DataFile = S("dataFile"), FirstRow = I("firstRow"), Result = S("result"),
-                        Places = o["places"] is JsonArray a ? a.Select(n => n is JsonValue v && v.TryGetValue(out int p) ? p : -1).ToArray() is var ps && ps.Length > 0 && ps.All(p => p >= 0) ? ps : null : null,
-                    });
+                    list.Add(FromJson(o));
                 }
                 catch { }   // a damaged line is skipped
             }

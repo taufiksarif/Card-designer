@@ -104,7 +104,7 @@ public class PrintForm : GlassForm
         printerBox.SelectedIndex = pc.Printer == "" ? 0 : printerBox.Items.IndexOf(pc.Printer);
         Controls.Add(printerBox);
         preferences = new FlatButton("Preferences…") { Quiet = false, Location = new Point(362, y + 16), Size = new Size(112, 28) };
-        tips.SetToolTip(preferences, "The printer driver's own settings: two-sided printing, ribbon, colour. Kept for this computer.");
+        tips.SetToolTip(preferences, "The printer driver's own settings: ribbon, colour, the edge a two-sided card turns on. Kept for this computer. Two-sided printing itself follows Front only / Front and back.");
         preferences.Click += (s, e) => EditPreferences();
         Controls.Add(preferences);
         Controls.Add(new Caption("Position (mm)", Theme.SmallBold).At(500, y));
@@ -339,13 +339,16 @@ public class PrintForm : GlassForm
         printButton.Text = o.Quantity == 1 ? $"Print 1 card{(first != "" ? $" ({first})" : "")} →" : $"Print {o.Quantity} cards →";
         var pc = settings.ThisPc;
         bool direct = pc.Printer != "", installed = direct && installedPrinters.Contains(pc.Printer);
+        bool fits = !installed || PreferencesFit(pc);
         preferences.Enabled = installed;
-        printerNote.ForeColor = direct && !installed ? Theme.Danger : Theme.Muted;
+        printerNote.ForeColor = direct && (!installed || !fits) ? Theme.Danger : Theme.Muted;
+        string sidesNote = o.Sides.Length == 2 ? " Two-sided printing is turned on for this run." : " Two-sided printing is turned off for this run (front only).";
         printerNote.Text = !direct
-            ? "The Windows print dialog opens each time: choose the card printer there, and turn on two-sided printing in its Preferences for front and back. Choose a printer above to print straight to it."
+            ? "The Windows print dialog opens each time: choose the card printer there." + sidesNote + " Choose a printer above to print straight to it."
             : !installed ? $"\"{pc.Printer}\" is not installed on this computer. Choose the card printer again."
-            : $"Cards go straight to this printer, without the Windows print dialog. Preferences: {CardPrinter.Describe(TargetFor(settings, project).Preferences)}" +
-              (o.Sides.Length == 2 ? " — for front and back, turn on two-sided printing there." : ".") + " Position moves the card if it prints off-centre (minus: left / up).";
+            : !fits ? "The saved Preferences no longer fit this printer's driver (it was updated or reinstalled). Choose Preferences…, check the settings and choose OK to save them again."
+            : $"Cards go straight to this printer, without the Windows print dialog. Preferences: {CardPrinter.Describe(TargetFor(settings, project).Preferences)}." +
+              sidesNote + " Position moves the card if it prints off-centre (minus: left / up).";
         if (direct) summary.Text += $" · {pc.Printer}";
         settings.PrintBothSides = o.Sides.Length == 2;
         settings.PrintColor = o.Color switch { CardRenderer.ColorMode.Extra => "extra", CardRenderer.ColorMode.Standard => "standard", _ => "vivid" };
@@ -459,6 +462,19 @@ public class PrintForm : GlassForm
         };
     }
 
+    /// <summary>Whether this computer's saved driver settings fit the installed driver, worked out once per printer and
+    /// settings (it asks the driver).</summary>
+    (string printer, string prefs, bool fit) fitCache;
+    bool PreferencesFit(Settings.PcPrinter pc)
+    {
+        if (fitCache.printer == pc.Printer && ReferenceEquals(fitCache.prefs, pc.Preferences)) return fitCache.fit;
+        bool fit;
+        try { fit = CardPrinter.PreferencesFit(pc.Printer, TargetFor(settings, project).Preferences); }
+        catch { fit = true; }   // the driver can't be asked now: printing will say so
+        fitCache = (pc.Printer, pc.Preferences, fit);
+        return fit;
+    }
+
     void EditPreferences()
     {
         var pc = settings.ThisPc;
@@ -552,12 +568,29 @@ public class PrintForm : GlassForm
         StopPreview();   // the preview and the printer use the same pictures: never both at once
         var labels = Enumerable.Range(0, o.Quantity).Select(i => o.Label(i, numbered)).ToArray();
         var control = new CardPrinter.RunControl { Label = i => i >= 0 && i < labels.Length ? labels[i] : "" };
-        resumeNote = null; leftOnClose = null;
+        // saved before the first card goes out: if the program goes down while printing (a printer driver can take it
+        // with it), the next start still knows which cards may have printed (MainForm.RecoverPrintingRun)
+        bool counted = numbered || o.NumbersFromData;
+        settings.PrintingRun = new PrintHistory.Entry
+        {
+            Time = DateTime.Now, Design = project.Name, Start = o.NumbersFromData ? "" : o.Pick != null && numbered ? Numbering.RawAt(o.Start, o.Place(0)) : o.Start,
+            First = counted ? o.CardNo(0, numbered) : "", Last = counted ? o.CardNo(o.Quantity - 1, numbered) : "",
+            Quantity = o.Quantity, Sides = o.Sides.Length == 1 ? "front only" : "front and back",
+            Printer = settings.ThisPc.Printer == "" ? "chosen in the Windows dialog" : settings.ThisPc.Printer, Computer = Environment.MachineName,
+            DataFile = o.Data != null ? Path.GetFileName(o.Data.Path) : "", FirstRow = o.Data != null ? o.RowOf(0) + 1 : 0,
+            Places = o.Pick != null && o.Quantity > 1 ? Enumerable.Range(0, o.Quantity).Select(i => o.Place(i) - o.Place(0)).ToArray() : null,
+            Result = "unknown: Card Studio closed while printing",
+        };
+        settings.PrintingRunNext = numbered ? Numbering.RawAt(o.Start, o.Place(o.Quantity - 1) + 1) : "";
+        settings.Save();
         var outcome = Run(() => PrintRun(this, project, o, TargetFor(settings, project), out numbers, control));
+        settings.PrintingRun = null; settings.PrintingRunNext = "";   // saved with the answer below, or now
         // a run that failed part-way (printer error, driver crash) still sent some cards: ask about those as for a stop
         bool failed = outcome == null && control.CardsSent > 0;
         if (failed) outcome = CardPrinter.Result.Stopped;
-        if (outcome is not (CardPrinter.Result.Printed or CardPrinter.Result.Stopped)) { UpdateDialog(); return; }
+        // cancelled, or failed before any card went out: what was left to print (and the question on closing) stays
+        if (outcome is not (CardPrinter.Result.Printed or CardPrinter.Result.Stopped)) { settings.Save(); UpdateDialog(); return; }
+        resumeNote = null; leftOnClose = null;
         bool stopped = outcome == CardPrinter.Result.Stopped;
         int sent = stopped ? control.CardsSent : o.Quantity;
 

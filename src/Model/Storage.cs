@@ -88,6 +88,12 @@ public sealed class Settings
     public bool ShowSafeArea = true, ShowGrid;
     public List<string> BrandColors = new();   // #rrggbb, shown as the custom colours of every colour picker
 
+    /// <summary>A run that is printing now, saved before its first card goes out and cleared once the run is answered
+    /// for, so a crash (a printer driver can take the program down) can't lose which numbers were used. Null: none.</summary>
+    public PrintHistory.Entry PrintingRun;
+    /// <summary>The card number after <see cref="PrintingRun"/> (the counter's next number if it all printed), or "".</summary>
+    public string PrintingRunNext = "";
+
     /// <summary>
     /// The card printer of one computer, as in TeamWork: chosen once, then cards print straight to it without the
     /// Windows print dialog. The data folder travels with the app (a USB stick), so each computer keeps its own
@@ -125,6 +131,8 @@ public sealed class Settings
             if (o["showSafeArea"] is JsonValue sa && sa.TryGetValue(out bool showSafe)) s.ShowSafeArea = showSafe;
             if (o["showGrid"] is JsonValue sg && sg.TryGetValue(out bool showGrid)) s.ShowGrid = showGrid;
             if (o["brandColors"] is JsonArray bc) s.BrandColors = bc.Select(n => n is JsonValue v && v.TryGetValue(out string c) && Colors.IsColor(c) ? c : null).Where(c => c != null).Take(16).ToList();
+            if (o["printingRun"] is JsonObject pr) s.PrintingRun = PrintHistory.FromJson(pr);
+            if (o["printingRunNext"] is JsonValue prn && prn.TryGetValue(out string runNext)) s.PrintingRunNext = runNext ?? "";
             if (o["printers"] is JsonObject printers)
                 foreach (var (pc, node) in printers)
                 {
@@ -154,6 +162,7 @@ public sealed class Settings
             foreach (var (pc, p) in Printers)
                 printers[pc] = new JsonObject { ["printer"] = p.Printer, ["offsetX"] = p.OffsetX, ["offsetY"] = p.OffsetY, ["preferences"] = p.Preferences };
             o["printers"] = printers;
+            if (PrintingRun != null) { o["printingRun"] = PrintHistory.ToJson(PrintingRun); o["printingRunNext"] = PrintingRunNext; }   // only while printing
             Storage.WriteAtomic(Storage.SettingsFile, o.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }

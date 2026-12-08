@@ -615,6 +615,12 @@ static class SelfTest
         Check(paper.PaperName == "CR80" && !landscape, "a portrait CR80 card uses it as it is");
         (paper, landscape) = CardPrinter.PickPaper(cardPapers, 105, 74);
         Check(paper.Width == 291 && paper.Height == 413 && landscape, "a size the printer doesn't list becomes a custom size");
+        // two-sided printing follows the run's sides, whatever the saved preferences say
+        Check(CardPrinter.DuplexFor(1, Duplex.Vertical, true) == Duplex.Simplex && CardPrinter.DuplexFor(1, Duplex.Default, false) == Duplex.Simplex,
+            "front only turns two-sided printing off, so card 2 never prints on the back of card 1");
+        Check(CardPrinter.DuplexFor(2, Duplex.Simplex, true) == Duplex.Vertical && CardPrinter.DuplexFor(2, Duplex.Horizontal, true) == Duplex.Horizontal
+              && CardPrinter.DuplexFor(2, Duplex.Default, false) == Duplex.Default,
+            "front and back turns two-sided printing on, keeping the driver's flip edge (a printer without it is left alone)");
 
         // QR and barcode modules are whole printer dots
         var codes = new Project();
@@ -695,6 +701,15 @@ static class SelfTest
             int pdfPages = File.Exists(stopPdf) ? System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(stopPdf, System.Text.Encoding.Latin1), @"/Type\s*/Page[^s]").Count : -1;
             Check(stopped == CardPrinter.Result.Stopped && control.CardsSent == 2 && control.PagesSent == 4 && pdfPages == 4,
                 $"stop after this card ends a run between cards: 2 of 3 cards sent, front and back ({pdfPages} pages printed)");
+            // saved preferences that no longer fit the driver stop the job instead of printing with its defaults
+            var stale = new byte[300];
+            Check(CardPrinter.PreferencesFit("Microsoft Print to PDF", null) && !CardPrinter.PreferencesFit("Microsoft Print to PDF", stale),
+                "saved printer preferences are checked against the installed driver");
+            string staleError = null;
+            try { CardPrinter.Print(null, 1, (i, dpi) => CardRenderer.RenderSide(jumper, 0, dpi, "JTH001", CardRenderer.ColorMode.Vivid), "Card Studio self-test", true,
+                new CardPrinter.Target { Printer = "Microsoft Print to PDF", ToFile = Path.Combine(dir, "print-stale.pdf"), Preferences = stale, CardWidthMm = jumper.Width, CardHeightMm = jumper.Height }); }
+            catch (UserError ex) { staleError = ex.Message; }
+            Check(staleError != null && staleError.Contains("no longer fit"), $"printing with preferences that no longer fit stops with a message ({staleError ?? "it printed"})");
             var t2 = PrintForm.TargetFor(new Settings(), jumper);
             Check(t2.CardWidthMm == 85.6 && t2.Printer == "", "without a chosen printer the Windows print dialog is used");
         }
@@ -1406,6 +1421,20 @@ static class SelfTest
             PrintResultForm.AnswerForTests = null;
             PrintForm.PrintToFileForTests = null;
             settings.ThisPc.Printer = "";
+            // a run is saved before it prints and cleared once answered for; after a crash the next start recovers it
+            Check(settings.PrintingRun == null && Settings.Load().PrintingRun == null, "a finished run leaves no run marked as printing");
+            settings.NextCardNumber = "JTG100";
+            settings.PrintingRun = new PrintHistory.Entry { Time = DateTime.Now, Design = "Crash test", Start = "JTG100", First = "JTG100", Last = "JTG109", Quantity = 10, Sides = "front and back", Result = "unknown: Card Studio closed while printing" };
+            settings.PrintingRunNext = "JTG110";
+            settings.Save();
+            var reloaded = Settings.Load();
+            Check(reloaded.PrintingRun?.Last == "JTG109" && reloaded.PrintingRunNext == "JTG110", "the run being printed is saved in the settings before it prints");
+            int shownBefore = Msg.Shown.Count;
+            main.RecoverPrintingRun();
+            var crashed = PrintHistory.Load()[0];
+            Check(settings.NextCardNumber == "JTG110" && settings.PrintingRun == null && Settings.Load().PrintingRun == null && crashed.Design == "Crash test" && crashed.Result.StartsWith("unknown")
+                  && Msg.Shown.Skip(shownBefore).Any(m => m.Contains("did not finish") && m.Contains("JTG110")),
+                $"after closing while printing, the next start moves the number past the run, logs it as unknown and says so (next {settings.NextCardNumber})");
         }
         else Log.Add("SKIP resume: Microsoft Print to PDF is not installed");
 

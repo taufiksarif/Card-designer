@@ -87,6 +87,10 @@ public static class CardPrinter
         // the dialog would repeat each side (front, front, back, back), pairing fronts with fronts on a two-sided printer.
         document.PrinterSettings.Copies = 1;
         document.PrinterSettings.Collate = false;
+        // Two-sided printing follows the run, not the saved preferences: pages are front, back, front, back … for
+        // front and back, and front, front … for front only. Left two-sided, a front-only run would print card 2 on
+        // the back of card 1; left one-sided, every back would come out as a card of its own.
+        document.PrinterSettings.Duplex = DuplexFor(run.PagesPerCard, document.PrinterSettings.Duplex, CanDuplex(document.PrinterSettings));
         var (paper, landscape) = PickPaper(document.PrinterSettings.PaperSizes.Cast<PaperSize>(), target.CardWidthMm, target.CardHeightMm);
         if (paper != null) document.DefaultPageSettings.PaperSize = paper;
         document.DefaultPageSettings.Landscape = landscape;
@@ -148,6 +152,16 @@ public static class CardPrinter
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         return next < count ? Result.Stopped : Result.Printed;
     }
+
+    /// <summary>Two-sided printing for a run: off for front only; on for front and back, keeping the flip edge the
+    /// driver's preferences chose (long edge when they were one-sided). A printer that reports no two-sided printing is
+    /// left as it is (some card printer drivers keep it in their own settings).</summary>
+    public static Duplex DuplexFor(int pagesPerCard, Duplex current, bool canDuplex) =>
+        pagesPerCard <= 1 ? Duplex.Simplex
+        : current is Duplex.Vertical or Duplex.Horizontal ? current
+        : canDuplex ? Duplex.Vertical : current;
+
+    static bool CanDuplex(PrinterSettings settings) { try { return settings.CanDuplex; } catch { return false; } }
 
     /// <summary>
     /// The printer's paper size for a card of w × h mm: the same size, or the same size turned (then printed
@@ -317,10 +331,19 @@ public static class CardPrinter
         finally { ClosePrinter(printer); }
     }
 
-    /// <summary>Uses the saved driver settings for this job (when they still fit the installed driver).</summary>
+    /// <summary>Whether saved driver settings still fit the installed driver (none saved: they do).</summary>
+    public static bool PreferencesFit(string printerName, byte[] devmode) =>
+        devmode == null || string.IsNullOrWhiteSpace(printerName) || Usable(devmode, printerName, DriverSize(printerName));
+
+    /// <summary>Uses the saved driver settings for this job. Saved settings that no longer fit the driver (updated or
+    /// reinstalled) stop the job: printing with the driver's defaults instead would quietly change the ribbon,
+    /// colour and other settings the cards were set up with.</summary>
     static void ApplyPreferences(PrintDocument document, string printerName, byte[] devmode)
     {
-        if (!Usable(devmode, printerName, DriverSize(printerName))) return;
+        if (devmode == null) return;
+        if (!Usable(devmode, printerName, DriverSize(printerName)))
+            throw new UserError($"The saved Preferences of \"{printerName}\" no longer fit its driver (it was updated or reinstalled), so its ribbon, colour and other settings would not be used.\n\nChoose Preferences… in Print cards, check the settings and choose OK to save them again.");
+
         var handle = GlobalAlloc(0x0042 /* GHND */, (UIntPtr)devmode.Length);
         if (handle == IntPtr.Zero) return;
         try
@@ -354,14 +377,7 @@ public static class CardPrinter
         finally { GlobalFree(handle); }
     }
 
-    /// <summary>A short description of the saved preferences: two-sided or not (shown in the print window).</summary>
-    public static string Describe(byte[] devmode)
-    {
-        if (devmode == null || devmode.Length < 96) return "driver defaults";
-        int fields = BitConverter.ToInt32(devmode, DEVMODE_FIELDS);
-        const int DM_DUPLEX = 0x1000;
-        if ((fields & DM_DUPLEX) == 0) return "saved";
-        short duplex = BitConverter.ToInt16(devmode, 94);
-        return duplex > 1 ? "saved · two-sided" : "saved · one-sided";
-    }
+    /// <summary>A short description of the saved preferences (shown in the print window). Two-sided printing is not
+    /// part of it: each run sets that from its sides.</summary>
+    public static string Describe(byte[] devmode) => devmode == null || devmode.Length < 96 ? "driver defaults" : "saved";
 }

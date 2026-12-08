@@ -1646,7 +1646,25 @@ public class MainForm : GlassForm
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    protected override void OnShown(EventArgs e) { base.OnShown(e); canvas.Focus(); }
+    protected override void OnShown(EventArgs e) { base.OnShown(e); canvas.Focus(); RecoverPrintingRun(); }
+
+    /// <summary>After Card Studio closed while printing (a printer driver can take it down): the run goes into the
+    /// print history as "unknown", the card number moves past it so no number is printed twice, and the person is told
+    /// to check the cards that came out.</summary>
+    public void RecoverPrintingRun()
+    {
+        if (settings.PrintingRun is not { } run) return;
+        PrintHistory.Add(run);
+        string next = settings.PrintingRunNext;
+        if (next != "") settings.NextCardNumber = Numbering.Furthest(settings.NextCardNumber, next);
+        settings.PrintingRun = null; settings.PrintingRunNext = "";
+        settings.Save();
+        string what = run.First != "" ? $" ({run.Numbers})" : run.DataFile != "" ? $" ({run.DataFile}, rows {run.Rows})" : "";
+        Msg.Info(this, $"The last print run did not finish: Card Studio closed while printing {run.Cards}{what}. Some of them may have printed.\n\n" +
+            (next != "" ? $"So that no card number is used twice, the next card number is now {settings.NextCardNumber}. " : "") +
+            (run.Start == "" && run.First != "" ? "Cards from the card database that printed are not marked issued yet: mark them in the Database window. " : "") +
+            "Check the cards that came out. To print missing ones again, open Print cards → History… and choose the run marked \"unknown\".");
+    }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {

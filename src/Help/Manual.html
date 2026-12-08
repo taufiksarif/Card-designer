@@ -331,7 +331,8 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <p class="lead">In <span class="b">Print cards → Printer on this computer</span>, choose the card printer once. Cards then go straight to it, without the Windows print dialog.</p>
 <ul>
 <li>Each computer keeps its own printer and settings, so the same copy of Card Studio (for example on a USB stick) can print on different computers. <span class="b">Ask each time</span> shows the Windows print dialog instead.</li>
-<li><span class="b">Preferences…</span> opens the printer driver's own settings (two-sided printing, ribbon, colour) and keeps them for this computer. For <span class="b">Front and back</span>, turn on two-sided printing there; otherwise each side prints on its own card.</li>
+<li><span class="b">Preferences…</span> opens the printer driver's own settings (ribbon, colour, the edge a two-sided card turns on) and keeps them for this computer. Two-sided printing itself is set for every run: on for <span class="b">Front and back</span>, off for <span class="b">Front only</span>, whatever the preferences say. Print one card first and check that its back is the right way up; if it is upside down, choose the other flip edge (long or short) in Preferences.</li>
+<li>When the printer's driver has been updated or reinstalled, the saved preferences may no longer fit it. The print dialog then says so in red and printing stops with a message, instead of quietly printing with the driver's defaults: choose <span class="b">Preferences…</span>, check the settings and choose <span class="b">OK</span> to save them again.</li>
 <li><span class="b">Position (mm)</span> moves the printed card right and down (minus: left and up) in 0.5 mm steps, for a printer that prints slightly off-centre.</li>
 <li><span class="b">Print alignment test</span> prints a front and a back with targets at the corners and the centre, to check the position and how the back lines up with the front.</li>
 </ul>
@@ -404,7 +405,9 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <h3>The cards print slightly off-centre</h3>
 <p>Print the <span class="b">alignment test</span> and set <span class="b">Position (mm)</span> in <a href="#printer">Printer on this computer</a>.</p>
 <h3>The back prints on a separate card</h3>
-<p>Turn on two-sided printing in the printer's <span class="b">Preferences…</span> in the print dialog.</p>
+<p>Card Studio turns on two-sided printing for <span class="b">Front and back</span>. Some card printer drivers keep it in their own settings instead: turn it on in the printer's <span class="b">Preferences…</span> as well, and check that <span class="b">Front and back</span> is chosen.</p>
+<h3>Card Studio closed while printing</h3>
+<p>Each run is noted before its first card goes out. If Card Studio closes during a run (a printer driver can take it down), the next start says so: the run goes into the <a href="#history">print history</a> as "unknown", and the next card number moves past it so no number is printed twice. Check the cards that came out and print any missing ones again from the history. Cards from the card database are not marked issued then: mark the ones that printed in the Database window.</p>
 <h3>Colours print paler than on screen</h3>
 <p>Use <span class="b">Vivid</span> or <span class="b">Extra vivid</span> under <span class="b">Colour</span> when printing. Dye-sublimation card printers always print somewhat paler than a screen.</p>
 <h3>A barcode doesn't scan</h3>
