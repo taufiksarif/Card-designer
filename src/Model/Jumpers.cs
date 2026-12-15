@@ -29,6 +29,22 @@ public static class Jumpers
         try { live = writer?.ReadLive(path, disk, key); } catch { }
         return live ?? disk;
     }
+
+    /// <summary>The data sheet to use when several have the key heading: the one with the table <paramref name="table"/>, else
+    /// the one named like <paramref name="names"/>, else the one with the most rows. <paramref name="note"/> says which
+    /// was taken when there was a choice, so nobody is left guessing.</summary>
+    public static XSheet PickSheet(XBook book, string key, string[] names, string table, out string note)
+    {
+        note = null;
+        var sheets = book.Sheets;
+        if (sheets.Count <= 1) return sheets.FirstOrDefault();
+        var pick = (table == null ? null : sheets.FirstOrDefault(sh => sh.Table != null && Cells.Same(sh.Table, table)))
+                   ?? sheets.FirstOrDefault(sh => names.Any(n => Cells.Same(sh.Name, n)))
+                   ?? sheets.OrderByDescending(sh => sh.Rows.Count).First();
+        var others = sheets.Where(sh => sh != pick).Select(sh => "“" + sh.Name + "”").ToList();
+        note = $"Using the sheet “{pick.Name}”; {string.Join(", ", others)} {(others.Count == 1 ? "has" : "have")} a “{key}” column too.";
+        return pick;
+    }
 }
 
 /// <summary>The Jumper log: No, Serial Number, Name, 8ID, Dept, Type, Status, date (found by heading).</summary>
@@ -46,6 +62,8 @@ public sealed class JumperLog
     public string Path = "";
     public XBook Book;
     public XSheet Sheet;
+    /// <summary>Which sheet was taken, when more than one has a Serial Number column; else null.</summary>
+    public string SheetNote;
     /// <summary>Each field's place in <see cref="XSheet.Columns"/>, or -1 when the sheet has no such heading.</summary>
     public int[] Cols = new int[Fields.Length];
 
@@ -59,8 +77,9 @@ public sealed class JumperLog
 
     public static JumperLog From(XBook book, string path)
     {
-        var sheet = book.Sheets.FirstOrDefault() ?? throw new UserError($"{System.IO.Path.GetFileName(path)} has no sheet with a “{Jumpers.LogKey}” heading. Choose the Jumper log workbook.");
-        var log = new JumperLog { Path = path, Book = book, Sheet = sheet };
+        var sheet = Jumpers.PickSheet(book, Jumpers.LogKey, new[] { "Serial Number", "Jumper log", "Log" }, null, out var note)
+                    ?? throw new UserError($"{System.IO.Path.GetFileName(path)} has no sheet with a “{Jumpers.LogKey}” heading. Choose the Jumper log workbook.");
+        var log = new JumperLog { Path = path, Book = book, Sheet = sheet, SheetNote = note };
         for (int f = 0; f < Fields.Length; f++)
             log.Cols[f] = Aliases[f].Select(a => sheet.Col(a)).FirstOrDefault(c => c >= 0, -1);
         return log;
@@ -189,6 +208,8 @@ public sealed class JumperRequests
     public string Path = "";
     public XBook Book;
     public XSheet Sheet;
+    /// <summary>Which sheet was taken, when more than one has an Id column; else null.</summary>
+    public string SheetNote;
     public List<XRow> Rows => Sheet.Rows;
     public bool Live => Book.Live;
 
@@ -198,8 +219,9 @@ public sealed class JumperRequests
 
     public static JumperRequests From(XBook book, string path)
     {
-        var sheet = book.Sheets.FirstOrDefault() ?? throw new UserError($"{System.IO.Path.GetFileName(path)} has no sheet with an “{Jumpers.RequestKey}” heading. Choose the Jumper request workbook.");
-        return new JumperRequests { Path = path, Book = book, Sheet = sheet };
+        var sheet = Jumpers.PickSheet(book, Jumpers.RequestKey, new[] { "Sheet1", "Form1", "Requests", "Jumper request" }, "Jumpers", out var note)
+                    ?? throw new UserError($"{System.IO.Path.GetFileName(path)} has no sheet with an “{Jumpers.RequestKey}” heading. Choose the Jumper request workbook.");
+        return new JumperRequests { Path = path, Book = book, Sheet = sheet, SheetNote = note };
     }
 
     /// <summary>The first of these headings the sheet has, or null.</summary>
@@ -308,7 +330,13 @@ public static class Pending
         public DateTime Added = DateTime.Now;
         public object Typed => IsDate && DateTime.TryParseExact(Value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : Value;
         public bool SameCell(Item o) => string.Equals(Path, o.Path, StringComparison.OrdinalIgnoreCase) && Cells.Same(Sheet, o.Sheet) && Cells.KeyOf(Key) == Cells.KeyOf(o.Key) && Cells.Same(Column, o.Column);
+        public string CellId => $"{System.IO.Path.GetFullPath(Path).ToLowerInvariant()}|{Cells.Heading(Sheet).ToLowerInvariant()}|{Cells.KeyOf(Key)}|{Cells.Heading(Column).ToLowerInvariant()}";
     }
+
+    /// <summary>What this app last wrote into each cell (Canon), this session. A change made before the screen showed an
+    /// earlier write of ours (a second edit of the same cell, typed while the first was going in) carries the value from
+    /// before that write; finding our own value in the cell is then no conflict.</summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> ownWrites = new();
 
     public static string FilePath => System.IO.Path.Combine(Storage.DataDir, "Database", "pending.json");
     static readonly object gate = new();
@@ -409,15 +437,53 @@ public static class Pending
                 var edits = items.Select(i => new CellEdit(i.Key, i.Column, i.Was, i.Typed)).ToList();
                 WriteResult w;
                 try { w = writer.Write(items[0].Path, items[0].Sheet, items[0].KeyHeading, edits); }
-                catch (Exception ex) when (ex is LockedException or IOException or UserError or FileNotFoundException)
+                catch (Exception ex) when (ex is LockedException or IOException or UserError)
                 {
                     res.Waiting += items.Count;
                     res.Problems.Add($"{System.IO.Path.GetFileName(items[0].Path)}: {ex.Message} {items.Count} change{(items.Count == 1 ? "" : "s")} will be written when it can.");
                     continue;
                 }
+                catch (Exception ex)
+                {
+                    // anything else: the changes stay waiting and the other workbooks are still written
+                    res.Waiting += items.Count;
+                    res.Problems.Add($"{System.IO.Path.GetFileName(items[0].Path)} could not be written: {ex.Message} {items.Count} change{(items.Count == 1 ? "" : "s")} will be tried again.");
+                    continue;
+                }
                 var done = new List<Item>();
                 Item ItemOf(CellEdit e) => items[edits.IndexOf(e)];
-                foreach (var (e, _) in w.Written) { done.Add(ItemOf(e)); res.Written++; }
+                // a conflict with the value this app itself wrote last: written again, with that value as the one seen
+                var ours = w.Conflicts.Where(c => ownWrites.TryGetValue(ItemOf(c.Edit).CellId, out var mine) && mine == c.Now).ToList();
+                if (ours.Count > 0)
+                {
+                    var retry = ours.Select(c => c.Edit with { Was = c.Now }).ToList();
+                    var retryItems = ours.Select(c => ItemOf(c.Edit)).ToList();
+                    try
+                    {
+                        var again = writer.Write(items[0].Path, items[0].Sheet, items[0].KeyHeading, retry);
+                        w.Conflicts.RemoveAll(c => ours.Contains(c));
+                        Item RetryOf(CellEdit e) => retryItems[retry.IndexOf(e)];
+                        foreach (var (e, v) in again.Written) w.Written.Add((edits[items.IndexOf(RetryOf(e))], v));
+                        foreach (var c in again.Conflicts) w.Conflicts.Add((edits[items.IndexOf(RetryOf(c.Edit))], c.Now));
+                        foreach (var e in again.Missing) w.Missing.Add(edits[items.IndexOf(RetryOf(e))]);
+                        foreach (var e in again.Duplicates) w.Duplicates.Add(edits[items.IndexOf(RetryOf(e))]);
+                        foreach (var e in again.Formulas) w.Formulas.Add(edits[items.IndexOf(RetryOf(e))]);
+                        foreach (var e in again.Altered) w.Altered.Add(edits[items.IndexOf(RetryOf(e))]);
+                    }
+                    catch (Exception ex) when (ex is LockedException or IOException)
+                    {
+                        // they stay waiting, with the value now in the cell as the one seen
+                        w.Conflicts.RemoveAll(c => ours.Contains(c));
+                        lock (gate)
+                        {
+                            var list = Load();
+                            foreach (var c in ours) foreach (var o in list.Where(o => o.SameCell(ItemOf(c.Edit)))) o.Was = c.Now;
+                            Save(list);
+                        }
+                        res.Waiting += ours.Count;
+                    }
+                }
+                foreach (var (e, _) in w.Written) { done.Add(ItemOf(e)); res.Written++; ownWrites[ItemOf(e).CellId] = Cells.Canon(e.Value); }
                 foreach (var (e, now) in w.Conflicts) { done.Add(ItemOf(e)); res.Problems.Add($"{e.Key} {e.Column}: someone changed it to “{now}” in Excel, so “{Cells.Canon(e.Value)}” was not written."); }
                 foreach (var e in w.Missing) { done.Add(ItemOf(e)); res.Problems.Add($"{e.Key}: {(e.Column)} could not be found in {System.IO.Path.GetFileName(items[0].Path)} (row or heading gone)."); }
                 foreach (var e in w.Duplicates) { done.Add(ItemOf(e)); res.Problems.Add($"{e.Key} is on two rows, so its {e.Column} was not written: correct it in Excel."); }
@@ -427,7 +493,28 @@ public static class Pending
                 Remove(done);
             }
         }
+        if (res.Written > 0 || res.Problems.Count > 0) LastReport = (DateTime.Now, res);
         return res;
+    }
+
+    /// <summary>The last flush that wrote something or had a problem (shown when the Database window opens).</summary>
+    public static (DateTime At, Result Result)? LastReport;
+
+    static int backgroundFlush;
+    /// <summary>Off in the test modes.</summary>
+    public static bool BackgroundAllowed = true;
+
+    /// <summary>Writes the waiting changes on a worker thread unless a background flush is already running (from the main
+    /// window, so changes go in while the Database window is closed too). <paramref name="done"/> runs on that thread.</summary>
+    public static void FlushInBackground(IBookWriter writer, Action<Result> done = null)
+    {
+        if (!BackgroundAllowed || Load().Count == 0 || Interlocked.CompareExchange(ref backgroundFlush, 1, 0) != 0) return;
+        Task.Run(() =>
+        {
+            try { var r = Flush(writer); done?.Invoke(r); }
+            catch { }
+            finally { Interlocked.Exchange(ref backgroundFlush, 0); }
+        });
     }
 
     public static string Describe(Result r) =>
@@ -448,7 +535,8 @@ public static class JumperWork
         {
             var log = JumperLog.Load(logPath, writer);
             if (log.MissingHeadings.Count > 0) throw new UserError($"The Jumper log has no heading {string.Join(", ", log.MissingHeadings.Select(h => "“" + h + "”"))}. Add it in Excel first.");
-            var serials = log.NextSerials(rows.Count, attempt == 0 ? firstSerial : null);
+            // the serials from the one asked for (a serial taken meanwhile is skipped), else after the log's newest
+            var serials = log.NextSerials(rows.Count, firstSerial);
             var status = log.Spelling(JumperLog.Status, Jumpers.TagCreated);
             var dicts = rows.Select((r, i) => (IReadOnlyDictionary<string, object>)new Dictionary<string, object>
             {

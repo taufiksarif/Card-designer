@@ -11,6 +11,10 @@ namespace CardStudio.Model.Excel;
 /// try again in a while.</summary>
 public class LockedException : Exception { public LockedException(string message) : base(message) { } }
 
+/// <summary>Excel took too long, but had already started the change: it may still be made. Check before trying
+/// again (a waiting change stays waiting; added rows may appear).</summary>
+public sealed class StillWorkingException : LockedException { public StillWorkingException(string message) : base(message) { } }
+
 /// <summary>A cell to change: the row's key, the column's heading, the value the user saw and the value wanted.</summary>
 public sealed record CellEdit(string Key, string Column, object Was, object Value);
 
@@ -96,16 +100,24 @@ public sealed class ExcelWriter : IBookWriter
     {
         Start();
         T result = default; Exception error = null;
-        using var done = new ManualResetEventSlim();
+        var done = new ManualResetEventSlim();
+        int state = 0;   // 0 waiting, 1 started, 2 given up before it started
         jobs.Add(() =>
         {
+            if (Interlocked.CompareExchange(ref state, 1, 0) != 0) { done.Dispose(); return; }
             try { result = job(); }
             catch (COMException ex) { CloseOurs(); error = new LockedException("Excel is busy (a cell being typed in, or a dialog open). " + ex.Message); }
             catch (InvalidCastException ex) { CloseOurs(); error = new LockedException("Excel is busy: " + ex.Message); }
             catch (Exception ex) { error = ex; }
-            finally { lastUse = DateTime.Now; done.Set(); }
+            finally { lastUse = DateTime.Now; try { done.Set(); } catch (ObjectDisposedException) { } }
         });
-        if (!done.Wait(wait ?? TimeSpan.FromMinutes(3))) throw new LockedException("Excel did not answer in time.");
+        if (!done.Wait(wait ?? TimeSpan.FromMinutes(3)))
+        {
+            // not started yet: it never will be, so nothing was changed; started: Excel may still make the change
+            if (Interlocked.CompareExchange(ref state, 2, 0) == 0) throw new LockedException("Excel did not answer in time.");
+            throw new StillWorkingException("Excel is taking a long time and may still make this change.");
+        }
+        done.Dispose();
         if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
         return result;
     }
@@ -405,6 +417,7 @@ public sealed class ExcelWriter : IBookWriter
             else res.Written.Add((e, stored));
         }
         if (changed) Save((object)book, ours, wasSaved, n => res.Note = n);
+        Forget(path);
         return res;
     });
 
@@ -438,14 +451,59 @@ public sealed class ExcelWriter : IBookWriter
             res.Added.Add((Cells.Canon(r[keyHeading]), at));
         }
         Save((object)book, ours, wasSaved, n => res.Note = n);
+        Forget(path);
         return res;
     });
 
     readonly ConcurrentDictionary<string, XBook> liveCache = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Forgets the live reads of a workbook just written, so the next read shows the change (Excel with AutoSave
+    /// doesn't change the file on disk at once, so its stamp can't tell).</summary>
+    void Forget(string path)
+    {
+        var full = Path.GetFullPath(path) + "|";
+        foreach (var k in liveCache.Keys) if (k.StartsWith(full, StringComparison.OrdinalIgnoreCase)) liveCache.TryRemove(k, out _);
+    }
+
+    /// <summary>Whether some Excel on this PC has the workbook open (its name in the running object table): cheap, no
+    /// Excel call, safe from any thread.</summary>
+    public static bool IsOpenInExcel(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        string full, name;
+        try { full = Path.GetFullPath(path); name = Path.GetFileName(path); } catch { return false; }
+        if (GetRunningObjectTable(0, out var rot) != 0) return false;
+        IBindCtx ctx = null; IEnumMoniker en = null;
+        try
+        {
+            CreateBindCtx(0, out ctx);
+            rot.EnumRunning(out en);
+            var m = new IMoniker[1];
+            while (en.Next(1, m, IntPtr.Zero) == 0)
+            {
+                try
+                {
+                    string dn;
+                    try { m[0].GetDisplayName(ctx, null, out dn); } catch { continue; }
+                    if (string.Equals(dn, full, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (dn.StartsWith("http", StringComparison.OrdinalIgnoreCase) && Uri.UnescapeDataString(dn).Replace('\\', '/').EndsWith("/" + name, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                finally { if (m[0] != null) { Marshal.ReleaseComObject(m[0]); m[0] = null; } }
+            }
+            return false;
+        }
+        catch { return false; }
+        finally
+        {
+            if (en != null) Marshal.ReleaseComObject(en);
+            if (ctx != null) Marshal.ReleaseComObject(ctx);
+            Marshal.ReleaseComObject(rot);
+        }
+    }
+
     public XBook ReadLive(string path, XBook disk, string keyHeading)
     {
-        if (Process.GetProcessesByName("EXCEL").Length == 0) return null;
+        if (!IsOpenInExcel(path)) return null;
         var key = Path.GetFullPath(path) + "|" + keyHeading;
         if (liveCache.TryGetValue(key, out var hit) && DateTime.Now - hit.ReadAt < TimeSpan.FromSeconds(3) && hit.Stamp == disk.Stamp) return hit;
         var book = Run(() =>

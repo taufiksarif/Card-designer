@@ -22,6 +22,7 @@ static class SelfTest
 
     public static int Run(string[] args)
     {
+        Pending.BackgroundAllowed = false;   // tests write workbooks only where they say so, never from the main window's timer
         try
         {
             switch (args[0])
@@ -393,9 +394,7 @@ static class SelfTest
             // a cell changed in Excel after it was read is a conflict, never overwritten
             var stale = JumperLog.Load(jlogPath, fw);
             int ann = stale.Find("JTA01");
-            var edited = JumperLog.Load(jlogPath, fw);
-            Pending.Add(new[] { Pending.Make(jlogPath, edited.Sheet, "Serial Number", "JTA01", "Name", "Ann Lee", "Ann Leigh") });
-            Pending.Flush(fw);
+            new FileWriter().Write(jlogPath, stale.Sheet.Name, "Serial Number", new[] { new Model.Excel.CellEdit("JTA01", "Name", "Ann Lee", "Ann Leigh") });   // another PC
             Pending.Add(new[] { Pending.Make(jlogPath, stale.Sheet, "Serial Number", "JTA01", "Name", "Ann Lee", "Ann L.") });
             var conflict = Pending.Flush(fw);
             Check(conflict.Written == 0 && conflict.Problems.Any(p => p.Contains("Ann Leigh")) && JumperLog.Load(jlogPath, fw).Text(ann, JumperLog.Name) == "Ann Leigh" && Pending.Load().Count == 0,
@@ -423,6 +422,70 @@ static class SelfTest
             };
             var again = JumperWork.AddRows(jlogPath, new[] { new JumperWork.NewRow("Walk In", "555", "Service", "Pin Type") }, null, fw, out _);
             Check(again.SequenceEqual(new[] { "JTS04" }) && JumperLog.Load(jlogPath, fw).Find("JTS03") >= 0, $"a serial taken on another PC meanwhile is skipped ({string.Join(", ", again)})");
+
+            // a serial asked for and taken meanwhile: the retry keeps to that series
+            fw.BeforeAppend = path =>
+            {
+                fw.BeforeAppend = null;
+                var b = Model.Excel.Xlsx.Read(path, "Serial Number");
+                var rows = b.Sheets[0].Rows.Select(r => r.Values).ToList();
+                rows.Add(JumperFixtures.LogRow(null, "JKDA050", "Other PC", 1.0, "Service", "Pin Type", "tag created", null));
+                JumperFixtures.WriteLog(path, rows);
+                Model.Excel.Xlsx.Forget(path);
+            };
+            var kept = JumperWork.AddRows(jlogPath, new[] { new JumperWork.NewRow("Walk In", "555", "Service", "Pin Type") }, "JKDA050", fw, out _);
+            Check(kept.SequenceEqual(new[] { "JKDA051" }), $"a first serial taken on another PC meanwhile: the retry keeps to its series ({string.Join(", ", kept)})");
+
+            // two edits of one cell, the second made before the screen showed the first: the second is no conflict
+            var seen = JumperLog.Load(jlogPath, fw);
+            int bo = seen.Find("JTA02");
+            Pending.Add(new[] { Pending.Make(jlogPath, seen.Sheet, "Serial Number", "JTA02", "Name", seen.Raw(bo, JumperLog.Name), "Bo T.") });
+            Pending.Flush(fw);
+            Pending.Add(new[] { Pending.Make(jlogPath, seen.Sheet, "Serial Number", "JTA02", "Name", seen.Raw(bo, JumperLog.Name), "Bo Tan Jr") });
+            var second = Pending.Flush(fw);
+            Check(second.Written == 1 && second.Problems.Count == 0 && JumperLog.Load(jlogPath, fw).Text(bo, JumperLog.Name) == "Bo Tan Jr",
+                $"a second edit of a cell made before the first showed is written, not taken for someone else's change ({Pending.Describe(second)})");
+            Pending.Add(new[] { Pending.Make(jlogPath, seen.Sheet, "Serial Number", "JTA02", "Name", "Bo Tan Jr", "Bo Tan Jr") });
+            Pending.Flush(fw);
+            var other = JumperLog.Load(jlogPath, fw);
+            var stranger = new FileWriter();   // another PC changed it after our last write
+            stranger.Write(jlogPath, other.Sheet.Name, "Serial Number", new[] { new Model.Excel.CellEdit("JTA02", "Name", "Bo Tan Jr", "Robert Tan") });
+            Pending.Add(new[] { Pending.Make(jlogPath, other.Sheet, "Serial Number", "JTA02", "Name", "Bo Tan Jr", "Bo") });
+            Check(Pending.Flush(fw).Problems.Any(p => p.Contains("Robert Tan")) && JumperLog.Load(jlogPath, fw).Text(bo, JumperLog.Name) == "Robert Tan",
+                "a value someone else wrote after ours is still a conflict, never overwritten");
+
+            // waiting changes go in from the main window's timer too (Database window closed)
+            fw.Busy = true;
+            Pending.Add(new[] { Pending.Make(jlogPath, other.Sheet, "Serial Number", "JTA01", "Type", "Pin Type", "Pin") });
+            Pending.Flush(fw);
+            fw.Busy = false;
+            Pending.BackgroundAllowed = true;
+            using (var flushedNow = new ManualResetEventSlim())
+            {
+                Pending.FlushInBackground(fw, _ => flushedNow.Set());
+                flushedNow.Wait(10000);
+            }
+            Pending.BackgroundAllowed = false;
+            Check(Pending.Load().Count == 0 && JumperLog.Load(jlogPath, fw).Text(0, JumperLog.Type) == "Pin" && Pending.LastReport?.Result.Written == 1,
+                "a change left waiting is written in the background without the Database window, and reported");
+
+            // more than one sheet with a Serial Number column: the one named Serial Number, said so
+            var twoSheets = Path.Combine(jdir, "two-sheets.xlsx");
+            Model.Excel.Xlsx.Write(twoSheets, new[]
+            {
+                new Model.Excel.Xlsx.WSheet("Archive 2025", JumperFixtures.LogHeaders, Enumerable.Range(0, 5).Select(i => JumperFixtures.LogRow(i + 1, Serials.At("JKA01", i), "Old", 1.0, "Service", "Pin Type", "Returned", null)).ToList()),
+                new Model.Excel.Xlsx.WSheet("Serial Number", JumperFixtures.LogHeaders, new List<object[]> { JumperFixtures.LogRow(1, "JTR10", "New", 2.0, "Service", "Pin Type", "Issued", null) }),
+            });
+            var picked = JumperLog.Load(twoSheets, fw);
+            Check(picked.Sheet.Name == "Serial Number" && picked.SheetNote != null && picked.SheetNote.Contains("Archive 2025") && picked.NextSerials(1)[0] == "JTR11",
+                $"with two sheets that have a Serial Number column, the sheet named Serial Number is used and the page says so ({picked.SheetNote})");
+            var twoReq = Path.Combine(jdir, "two-requests.xlsx");
+            Model.Excel.Xlsx.Write(twoReq, new[]
+            {
+                new Model.Excel.Xlsx.WSheet("Lookup", new[] { "Id", "Dept", "Head" }, new List<object[]> { new object[] { 1.0, "Service", "A" }, new object[] { 2.0, "QC", "B" }, new object[] { 3.0, "IT", "C" } }),
+                new Model.Excel.Xlsx.WSheet("Responses", JumperFixtures.RequestHeaders, new List<object[]> { JumperFixtures.Request(7, new DateTime(2026, 12, 1), "Ann", 1.0, "Service", "", 1, 0, 0, "") }, Table: "Jumpers"),
+            });
+            Check(JumperRequests.Load(twoReq, fw).Sheet.Name == "Responses", "with two sheets that have an Id column, the requests are the Jumpers table");
 
             // Check workbooks
             Fresh();

@@ -305,7 +305,10 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li>The page reads the workbook file itself, and again whenever it changes (it looks every 15 seconds). While the workbook is open in Excel on this computer, it reads what Excel holds, including typing not saved yet.</li>
 <li>Changes go into the workbook <span class="b">through Excel</span>: the copy open in Excel, if there is one (with AutoSave, OneDrive merges them with other people's), else a hidden Excel that closes itself after a minute. Excel has to be installed to change a workbook; without it the page still shows them.</li>
 <li>Rows are found by their Serial Number (or request Id), never by their place, so sorting and filtering in Excel do no harm. A cell is changed only if it still holds what you saw: if someone changed it in Excel meanwhile, Card Studio says so and leaves their value. A serial on two rows, and formula cells, are never written.</li>
-<li>A change waiting for Excel shows in <span class="b">amber</span>. If Excel is busy (someone typing in a cell, a dialog open), the change waits, kept safe on this computer even if Card Studio closes, and goes in by itself within a minute.</li>
+<li>A change waiting for Excel shows in <span class="b">amber</span>. If Excel is busy (someone typing in a cell, a dialog open), the change waits, kept safe on this computer even if Card Studio closes, and goes in by itself within a minute while Card Studio is open, also with the Database window closed. A problem found then is shown the next time you open the Database window.</li>
+<li>Changing a cell again before the first change shows is fine: a cell that holds what Card Studio itself wrote last is not taken for someone else's change.</li>
+<li>If a workbook has more than one sheet with the key column, the log uses the sheet called <code>Serial Number</code> and the requests use the <code>Jumpers</code> table; the line under the title says which sheet is used.</li>
+<li>If Excel takes very long, Card Studio says whether nothing was changed (try again) or Excel may still make the change (wait, then look for it before trying again).</li>
 <li>If the file can't be read for a moment (being saved or synced), the last list read stays on screen, with a note saying when it was read.</li>
 </ul>
 <h3>The Jumper log</h3>

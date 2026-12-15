@@ -234,6 +234,9 @@ static class ExcelTest
                     var res = w.Write(lp, disk.Sheet.Name, "Serial Number", new[] { new CellEdit(key, "Name", live.Raw(at, JumperLog.Name), "Written into the open book") });
                     string inExcel = wb.Worksheets[disk.Sheet.Name].Cells[row, disk.Sheet.Columns[disk.Cols[JumperLog.Name]].Index].Value2;
                     Check(res.Written.Count == 1 && inExcel == "Written into the open book", "a write goes into the workbook open in Excel");
+                    var right = JumperLog.Load(lp, w);   // within the live read's 3 s, the file not saved
+                    Check(right.Live && right.Text(right.Find(key), JumperLog.Name) == "Written into the open book", "the next read right after a write shows it (the live read isn't kept from before)");
+                    Check(ExcelWriter.IsOpenInExcel(lp) && !ExcelWriter.IsOpenInExcel(rp), "the page knows which workbook is open in Excel without asking Excel");
                 }
                 finally
                 {

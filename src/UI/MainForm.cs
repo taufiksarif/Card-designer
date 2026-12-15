@@ -54,6 +54,9 @@ public class MainForm : GlassForm
     int side;
     bool syncing;
     readonly System.Windows.Forms.Timer saveTimer = new() { Interval = 400 };
+    /// <summary>Writes changes waiting for the Jumper workbooks (Excel was busy) every minute, with the Database window
+    /// closed too.</summary>
+    readonly System.Windows.Forms.Timer pendingTimer = new() { Interval = 60000 };
 
     // top bar
     TextBox projectName;
@@ -1646,7 +1649,15 @@ public class MainForm : GlassForm
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    protected override void OnShown(EventArgs e) { base.OnShown(e); canvas.Focus(); RecoverPrintingRun(); }
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        canvas.Focus();
+        RecoverPrintingRun();
+        pendingTimer.Tick += (s, a) => Pending.FlushInBackground(Jumpers.Writer);
+        pendingTimer.Start();
+        Pending.FlushInBackground(Jumpers.Writer);   // changes left waiting when Card Studio last closed
+    }
 
     /// <summary>After Card Studio closed while printing (a printer driver can take it down): the run goes into the
     /// print history as "unknown", the card number moves past it so no number is printed twice, and the person is told
@@ -1676,6 +1687,7 @@ public class MainForm : GlassForm
             return;
         }
         settings.Save();
+        pendingTimer.Stop();
         base.OnFormClosing(e);
     }
 }

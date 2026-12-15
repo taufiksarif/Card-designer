@@ -34,7 +34,9 @@ public class DatabaseForm : GlassForm
     List<int> shown = new();
     List<XRow> shownRequests = new();
     Dictionary<(string Key, string Column), string> overlay = new();
-    bool filling, loading, flushing, flushAgain;
+    bool filling, loading, flushing, flushAgain, reloadAgain;
+    /// <summary>Reads are numbered as they start: a read that started before the one on screen is never shown.</summary>
+    long readSeq, appliedSeq;
     const string All = "All";
 
     /// <summary>Tests: writes and reads happen at once on the calling thread.</summary>
@@ -279,6 +281,8 @@ public class DatabaseForm : GlassForm
         refreshTimer.Start(); retryTimer.Start();
         if (AskForWorkbooks && (LogPath == "" || RequestPath == "")) BeginInvoke(new Action(ChooseWorkbooks));
         else if (Pending.Load().Count > 0) FlushAsync();
+        else if (Pending.LastReport is { } last && last.Result.Problems.Count > 0 && DateTime.Now - last.At < TimeSpan.FromHours(12))
+            Say($"While this window was closed ({last.At:HH:mm}): {Pending.Describe(last.Result)}", true);
     }
 
     /// <summary>The rows the log table shows (tests).</summary>
@@ -303,7 +307,9 @@ public class DatabaseForm : GlassForm
     /// keeps the last good list and says so under it.</summary>
     public void Reload(bool background = true)
     {
-        if (loading && background) return;
+        // a read already running may have started before the change to show: read again once it is done
+        if (loading && background) { reloadAgain = true; return; }
+        long seq = ++readSeq;
         string logPath = LogPath, requestPath = RequestPath;
         (JumperLog, string, JumperRequests, string) Read()
         {
@@ -312,14 +318,37 @@ public class DatabaseForm : GlassForm
             if (requestPath != "") try { r = JumperRequests.Load(requestPath, writer); } catch (Exception ex) { rp = Problem(ex, requestPath); }
             return (l, lp, r, rp);
         }
-        if (!background) { Apply(Read()); return; }
+        if (!background) { ApplyRead(seq, Read()); return; }
         loading = true;
         Say("Reading the workbooks…");
-        Task.Run(Read).ContinueWith(t =>
+        Task.Run(Read).ContinueWith(t => Post(() =>
         {
-            if (IsDisposed) return;
-            BeginInvoke(new Action(() => { loading = false; if (t.Exception == null) Apply(t.Result); }));
-        });
+            loading = false;
+            if (t.Exception == null) ApplyRead(seq, t.Result);
+            ReadAgainIfAsked();
+        }));
+    }
+
+    void ApplyRead(long seq, (JumperLog, string, JumperRequests, string) read)
+    {
+        if (seq < appliedSeq) return;   // a newer read is on screen already
+        appliedSeq = seq;
+        Apply(read);
+    }
+
+    void ReadAgainIfAsked()
+    {
+        if (!reloadAgain || IsDisposed) return;
+        reloadAgain = false;
+        Reload();
+    }
+
+    /// <summary>Runs on the screen thread, unless the window is gone by then.</summary>
+    void Post(Action a)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(new Action(() => { if (!IsDisposed) a(); })); }
+        catch (InvalidOperationException) { }   // closed meanwhile (ObjectDisposedException is one too)
     }
 
     static string Problem(Exception ex, string path) => ex switch
@@ -375,12 +404,14 @@ public class DatabaseForm : GlassForm
         {
             if (b == null || path == "") return path != "";
             var fi = new FileInfo(path);
-            return !fi.Exists || fi.LastWriteTimeUtc != b.Stamp || fi.Length != b.Size || b.Live || System.Diagnostics.Process.GetProcessesByName("EXCEL").Length > 0;
+            // open in Excel here: Excel's values are compared, as typing there isn't in the file yet
+            return !fi.Exists || fi.LastWriteTimeUtc != b.Stamp || fi.Length != b.Size || b.Live || ExcelWriter.IsOpenInExcel(path);
         }
         if (Changed(Log?.Book, LogPath) || Changed(Requests?.Book, RequestPath))
         {
             var before = (Log?.Book.Fingerprint(), Requests?.Book.Fingerprint());
             string logPath = LogPath, requestPath = RequestPath;
+            long seq = ++readSeq;
             loading = true;
             Task.Run(() =>
             {
@@ -388,17 +419,16 @@ public class DatabaseForm : GlassForm
                 if (logPath != "") try { l = JumperLog.Load(logPath, writer); } catch (Exception ex) { lp = Problem(ex, logPath); }
                 if (requestPath != "") try { r = JumperRequests.Load(requestPath, writer); } catch (Exception ex) { rp = Problem(ex, requestPath); }
                 return (l, lp, r, rp);
-            }).ContinueWith(t =>
+            }).ContinueWith(t => Post(() =>
             {
-                if (IsDisposed) return;
-                BeginInvoke(new Action(() =>
+                loading = false;
+                if (t.Exception == null)
                 {
-                    loading = false;
-                    if (t.Exception != null) return;
                     var (l, lp, r, rp) = t.Result;
-                    if ((l?.Book.Fingerprint(), r?.Book.Fingerprint()) != before || lp != logProblem || rp != requestProblem) Apply(t.Result);
-                }));
-            });
+                    if ((l?.Book.Fingerprint(), r?.Book.Fingerprint()) != before || lp != logProblem || rp != requestProblem) ApplyRead(seq, t.Result);
+                }
+                ReadAgainIfAsked();
+            }));
         }
     }
 
@@ -494,14 +524,16 @@ public class DatabaseForm : GlassForm
             var next = Log.NextSerials(1).FirstOrDefault() ?? "";
             var where = $"{Path.GetFileName(LogPath)}{(Log.Live ? " (as open in Excel)" : "")}";
             var dups = Log.Sheet.Duplicates.Count > 0 ? $" · on two rows: {string.Join(", ", Log.Sheet.Duplicates.Take(3))}" : "";
-            summary.Text = f.IsEmpty ? $"{Log.Count:N0} tags in {where} · next serial {next}{dups}" : $"{Log.Count:N0} tags · {shown.Count:N0} shown · next serial {next}{dups}";
+            summary.Text = (f.IsEmpty ? $"{Log.Count:N0} tags in {where} · next serial {next}{dups}" : $"{Log.Count:N0} tags · {shown.Count:N0} shown · next serial {next}{dups}")
+                           + (Log.SheetNote != null ? " · " + Log.SheetNote : "");
         }
         else
         {
             if (RequestPath == "") { summary.Text = "Choose the Jumper request workbook: Workbooks…"; return; }
             if (Requests == null) { summary.Text = requestProblem ?? "Reading the requests…"; return; }
             int open = Requests.Rows.Count(r => !Requests.IsDone(r));
-            summary.Text = $"{Requests.Rows.Count:N0} requests in {Path.GetFileName(RequestPath)}{(Requests.Live ? " (as open in Excel)" : "")} · {open:N0} not completed";
+            summary.Text = $"{Requests.Rows.Count:N0} requests in {Path.GetFileName(RequestPath)}{(Requests.Live ? " (as open in Excel)" : "")} · {open:N0} not completed"
+                           + (Requests.SheetNote != null ? " · " + Requests.SheetNote : "");
         }
     }
 
@@ -599,10 +631,7 @@ public class DatabaseForm : GlassForm
         }
         if (RunNowForTests) { Done(Pending.Flush(writer)); return; }
         Task.Run(() => Pending.Flush(writer)).ContinueWith(t =>
-        {
-            if (IsDisposed) return;
-            BeginInvoke(new Action(() => Done(t.Exception == null ? t.Result : new Pending.Result { Problems = { t.Exception.InnerException?.Message ?? "The workbook could not be written." } })));
-        });
+            Post(() => Done(t.Exception == null ? t.Result : new Pending.Result { Problems = { t.Exception.InnerException?.Message ?? "The workbook could not be written." } })));
     }
 
     void Paste()
@@ -686,6 +715,7 @@ public class DatabaseForm : GlassForm
             var message = error switch
             {
                 UserError u => u.Message,
+                StillWorkingException w => w.Message + " Don't try again yet: wait a minute, then look in the Jumper log for the new rows (choose Workbooks… or reopen the Database window to read it again).",
                 LockedException l => l.Message + " Nothing was changed; try again in a moment.",
                 _ => "The workbook could not be changed: " + error.Message,
             };
@@ -699,11 +729,7 @@ public class DatabaseForm : GlassForm
             Finish(r, err);
             return;
         }
-        Task.Run(work).ContinueWith(t =>
-        {
-            if (IsDisposed) return;
-            BeginInvoke(new Action(() => Finish(t.Exception == null ? t.Result : default, t.Exception?.InnerException)));
-        });
+        Task.Run(work).ContinueWith(t => Post(() => Finish(t.Exception == null ? t.Result : default, t.Exception?.InnerException)));
     }
 
     void ChooseSerials(List<string> serials)
@@ -806,7 +832,15 @@ public class DatabaseForm : GlassForm
             Reload(background: false);
             Say($"Request {requestId}: tags {SerialList.Format(result.serials)} added to the log.{(string.IsNullOrEmpty(result.note) ? "" : " " + result.note)}", result.note?.Contains("not written") == true || result.note?.Contains("changed it") == true);
             var positions = result.serials.Select(s => Log.Find(s)).Where(i => i >= 0).ToList();
-            if (positions.Count == 0) return;
+            if (positions.Count < result.serials.Count)
+            {
+                // the log just read doesn't show them yet (being synced or saved): say so instead of printing nothing
+                var missing = result.serials.Where(s => Log.Find(s) < 0).ToList();
+                var text = $"Request {requestId}: tags {SerialList.Format(result.serials)} were added to the Jumper log, but {SerialList.Format(missing)} {(missing.Count == 1 ? "isn't" : "aren't")} in the list read just now, so {(positions.Count == 0 ? "nothing was" : "not every tag was")} printed. In a moment, choose {(missing.Count == 1 ? "it" : "them")} in the Jumper log and Print (or the request and Print its tags).";
+                Say(text, true);
+                Msg.Info(this, text);
+                if (positions.Count == 0) { ShowPage(0); return; }
+            }
             ShowPage(0);
             ChooseSerials(result.serials);
             PrintRows(positions);
