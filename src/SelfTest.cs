@@ -31,6 +31,7 @@ static class SelfTest
                 case "--interact" when args.Length >= 2: return Interact(args[1]);
                 case "--probe" when args.Length >= 2: return Probe(args[1]);
                 case "--bench" when args.Length >= 2: return Bench(args[1]);
+                case "--excel" when args.Length >= 4: return ExcelTest.Run(args[1], args[2], args[3]);
                 case "--render" when args.Length >= 3: return RenderFile(args[1], args[2]);
                 case "--make-icon" when args.Length >= 2: AppIcon.WriteIco(args[1]); return 0;
                 case "--icon-png" when args.Length >= 3: using (var pic = AppIcon.Picture(int.Parse(args[2]))) pic.Save(args[1], ImageFormat.Png); return 0;
@@ -286,128 +287,178 @@ static class SelfTest
             Check(Versions.List().Count == 0, "versions can be deleted");
         }
 
-        // ── Card database ──
+        // ── The Jumper workbooks (the Database page) ──
         {
-            Check(Serials.At("JTA01", 98) == "JTA99" && Serials.At("JTA01", 99) == "JTB01" && Serials.At("JTA01", 25 * 99 + 98) == "JTZ99" && Serials.At("JTA01", 26 * 99) == "JUA01",
-                "serials run JTA01 … JTA99, then JTB01; after JTZ99 comes JUA01");
-            Check(Serials.Index("JTQ62") == 16 * 99 + 61 && Serials.At("JTQ62", 0) == "JTQ62" && !Serials.Valid("JT") && !Serials.Valid("JTA00"), "a serial's place in the sequence is worked out from its letter and number");
+            Check(Serials.At("JTA01", 98) == "JTA99" && Serials.At("JTA01", 99) == "JTB01" && Serials.At("JTR99", 1) == "JTS01" && Serials.At("JTA01", 26 * 99) == "JUA01",
+                "serials run JTA01 … JTA99, then JTB01; after JTR99 comes JTS01");
+            Check(Serials.Index("JTQ62") == 16 * 99 + 61 && !Serials.Valid("JT") && !Serials.Valid("JTA00") && Serials.Valid("JKDA019"), "a serial's place in the sequence is worked out from its letter and number");
+            Check(Model.Excel.Cells.KeyOf(" jtr\u200B54 ") == "JTR54" && Model.Excel.Cells.KeyOf("TW–0310") == "TW-0310" && Model.Excel.Cells.Canon(12.50) == "12.5" && Model.Excel.Cells.Canon(new DateTime(2026, 12, 7)) == "2026-12-07"
+                  && Model.Excel.Cells.Canon("a\r\nb ") == "a\nb" && Model.Excel.Cells.PlainNumber("12345678") && !Model.Excel.Cells.PlainNumber("0042") && !Model.Excel.Cells.PlainNumber("2-15"),
+                "keys and values compare the same however they were typed or stored");
 
-            var dbDir = Path.Combine(dir, "database"); Directory.CreateDirectory(dbDir);
-            var csv = Path.Combine(dbDir, "cards.csv");
-            File.WriteAllText(csv, "No,Serial Number,Name,Employee ID,Dept,Type,Status,date\n1,JTA01,Ann Lee,12345678,Service,Pin Type,issued,2026-12-01\n2,JTA02,Bo Tan,0042,service,Probe Type,Issued,2026-12-02\n,JTA05,Cy Ong,777,New Installation,Clip Type,created,\n");
-            var im = CardDatabase.ReadImport(csv);
-            Check(im.Rows.Count == 3 && im.FirstSerial == "JTA01" && im.Gaps.Count == 1 && im.Gaps[0] == "JTA02 → JTA05" && im.CanKeepSerials && im.Filler == 2,
-                $"import finds the break in the serials ({string.Join(", ", im.Gaps)}, {im.Filler} missing)");
-            Check(im.Rows[1].Dept == "Service" && im.Normalised.Contains("service → Service") && im.Rows[1].Status == "issued", "import makes the same value in other letter case one spelling: " + string.Join(", ", im.Normalised));
-            Check(im.Rows[0].Date == "2026-12-01" && im.Rows[2].Date == "", "import reads dates as dates");
-            var db = new CardDatabase();
-            db.Replace(im, keepSerials: true);
-            Check(db.Rows.Count == 5 && db.Rows[2].Name == "" && db.Rows[4].Name == "Cy Ong" && db.SerialAt(4) == "JTA05", "keeping the serials fills the missing ones with empty rows");
-            db.Replace(im, keepSerials: false);
-            Check(db.Rows.Count == 3 && db.SerialAt(2) == "JTA03" && db.Cell(2, 0) == "3", "renumbering numbers the rows in order");
+            var jdir = Path.Combine(dir, "jumpers"); Directory.CreateDirectory(jdir);
+            if (File.Exists(Pending.FilePath)) File.Delete(Pending.FilePath);
 
-            File.WriteAllText(Path.Combine(dbDir, "wrong.csv"), "No,Serial No,Name,Employee ID,Dept,Type,Status,date\n1,JTA01,A,1,B,C,D,\n");
-            string wrong = null;
-            try { CardDatabase.ReadImport(Path.Combine(dbDir, "wrong.csv")); } catch (UserError ex) { wrong = ex.Message; }
-            Check(wrong != null && wrong.Contains("Column B") && wrong.Contains("Serial Number"), "import names the column whose header is wrong");
+            // an odd workbook: a title row above the headings, 1904 dates, a formula column, text that looks like a date
+            var odd = Path.Combine(jdir, "odd.xlsx");
+            Model.Excel.Xlsx.Write(odd, new[] { new Model.Excel.Xlsx.WSheet("Log", new[] { "No", "Serial  Number", "Name", "8ID", "date", "Twice" }, new List<object[]>
+            {
+                new object[] { 1.0, "JTA01", "Ann\nLee", 12345678.0, new DateTime(2026, 12, 1), new Model.Excel.XFormula("A4*2", 2.0) },
+                new object[] { 2.0, "jta02 ", "Bo", "0042", "2-15", new Model.Excel.XFormula("A5*2", 4.0) },
+                new object[] { 3.0, "JTA02", "Cy", 12.5, null, new Model.Excel.XFormula("A6*2", 6.0) },
+                new object[] { null, "JTA03\u200B", "Di", null, new DateTime(2026, 12, 3, 14, 30, 0), null },
+            }, HeaderRow: 3, Title: "Jumper log 2026"), new Model.Excel.Xlsx.WSheet("Lists", new[] { "Dept" }, new List<object[]> { new object[] { "Service" } }) }, date1904: true);
+            var ob = Model.Excel.Xlsx.Read(odd, "Serial Number");
+            var os = ob.Sheets.Single();
+            Check(os.HeaderRow == 3 && os.Rows.Count == 4 && os.Col("serial number") == 1, "the reader finds the header row under a title, by its heading in any spacing and case");
+            Check(os.Rows[0]["date"] is DateTime d1 && d1 == new DateTime(2026, 12, 1) && os.Rows[3]["date"] is DateTime d3 && d3.Hour == 14 && os.Rows[1]["date"] is "2-15",
+                "dates are read as dates (in the 1904 date system too); “2-15” stays text");
+            Check(os.Rows[0]["Name"] is "Ann\nLee" && os.Rows[2]["8ID"] is 12.5 && os.Rows[1]["8ID"] is "0042" && os.Columns[5].Formula && !os.Columns[3].Formula,
+                "text, numbers, a leading zero and line breaks are kept; a formula column is known");
+            Check(os.Duplicates.SequenceEqual(new[] { "JTA02" }) && os.Rows[3].Key == "JTA03", "a serial on two rows is found (any case, any spaces); invisible characters don't count");
 
-            // filters, adding and deleting
-            db.Replace(im, keepSerials: true);
-            var f = new CardDatabase.Filter { Dept = "SERVICE" };
-            Check(db.Shown(f).SequenceEqual(new[] { 0, 1 }), "the Dept filter ignores letter case");
-            Check(db.Shown(new CardDatabase.Filter { From = new DateTime(2026, 12, 2), To = new DateTime(2026, 12, 31) }).SequenceEqual(new[] { 1 }), "the date filter keeps the rows from–to");
-            Check(db.Shown(new CardDatabase.Filter { Search = "jta05" }).SequenceEqual(new[] { 4 }) && db.Shown(new CardDatabase.Filter { Name = "bo" }).SequenceEqual(new[] { 1 }), "search and the Name filter find rows; filtered rows keep their No and serial");
-            Check(db.Shown(new CardDatabase.Filter()).Count == 5, "with the filter cleared every row shows");
-            Check(!db.AreLast(new[] { 2 }) && db.AreLast(new[] { 3, 4 }) && !db.AreLast(new[] { 2, 4 }), "only the last rows can be deleted");
-            int added = db.Add(3, new CardDatabase.Row { Dept = "Service", Status = "created" });
-            Check(added == 5 && db.Rows.Count == 8 && db.SerialAt(7) == "JTA08" && db.Rows[7].Dept == "Service", "added rows continue the serials");
-            db.DeleteLast(3);
-            Check(db.Rows.Count == 5 && db.SerialAt(db.Rows.Count) == "JTA06", "deleting the last rows gives their serials back");
+            // a log and a request workbook laid out as the user's
+            string jlogPath = Path.Combine(jdir, "Jumper-log.xlsx"), reqPath = Path.Combine(jdir, "Jumper-request.xlsx");
+            void Fresh()
+            {
+                JumperFixtures.WriteLog(jlogPath, new List<object[]>
+                {
+                    JumperFixtures.LogRow(1, "JTA01", "Ann Lee", 12345678.0, "Service", "Pin Type", "Issued", new DateTime(2026, 12, 1)),
+                    JumperFixtures.LogRow(2, "JTA02", "Bo Tan", "0042", "service", "Probe Type", "issued", new DateTime(2026, 12, 2)),
+                    JumperFixtures.LogRow(3, "JKDA019", "Cy Ong", 777.0, "Service", "Clip Type", "Returned", null),
+                    JumperFixtures.LogRow(4, "JKDA019", "Cy Ong", 777.0, "Service", "Clip Type", "Lost", null),
+                    JumperFixtures.LogRow(null, "JTR97", "Gowtham", 30070737.0, "New Installation", "Pin Type", "created", null),
+                    JumperFixtures.LogRow(null, "JTR98", "Gowtham", 30070737.0, "New Installation", "Pin Type", "created", null),
+                });
+                JumperFixtures.WriteRequests(reqPath, new List<object[]>
+                {
+                    JumperFixtures.Request(1, new DateTime(2026, 12, 1, 9, 0, 0), "Ann Lee", 12345678.0, "Service", "JTA01, JTA02", 1, 1, 0, "Completed"),
+                    JumperFixtures.Request(2, new DateTime(2026, 12, 5, 10, 0, 0), "Dhanaraj Parasuraman", 22223333.0, "Quality Control", "", 2, 1, 0, ""),
+                    JumperFixtures.Request(3, new DateTime(2026, 12, 6, 11, 0, 0), "Rahul", 1234.0, "Service", "jta5", 1, 0, 0, "tag created"),
+                    JumperFixtures.Request(4, new DateTime(2026, 12, 7, 8, 0, 0), "Vinu Wilson", "0099", "Service Opera", "", 0, 0, 1, ""),
+                });
+                Model.Excel.Xlsx.Forget(jlogPath); Model.Excel.Xlsx.Forget(reqPath);
+            }
+            Fresh();
+            var fw = new FileWriter();
+            var log = JumperLog.Load(jlogPath, fw);
+            var req = JumperRequests.Load(reqPath, fw);
+            Check(log.Count == 6 && log.Heading(JumperLog.Id8) == "8ID" && log.MissingHeadings.Count == 0 && req.Rows.Count == 4 && req.Sheet.Table == "Jumpers",
+                "the Jumper log (sheet Serial Number) and the requests (table Jumpers) are read by their headings");
+            Check(log.NextSerials(3).SequenceEqual(new[] { "JTR99", "JTS01", "JTS02" }) && log.NextSerials(2, "JTA01").SequenceEqual(new[] { "JTA03", "JTA04" }),
+                $"the next serials follow the log's main series (JTR98 → JTR99, JTS01) and skip serials already there ({string.Join(", ", log.NextSerials(3))})");
+            Check(log.Spelling(JumperLog.Status, "issued") == "Issued" && log.Spelling(JumperLog.Status, "tag created") == "tag created" && req.Spelling("completed") == "Completed",
+                "statuses are written as the column already spells them");
+            Check(req.Quantities(req.Rows[1]).SequenceEqual(new[] { ("Pin Type", 2), ("Probe Type", 1) }) && req.Person(req.Rows[1]) == "Dhanaraj Parasuraman" && req.PersonId(req.Rows[1]) == "22223333",
+                "a request's quantities come from its “… Quantity” columns");
+            Check(SerialList.Format(new[] { "JTR98", "JTR99", "JTS01", "JTS03" }) == "JTR98–JTS01, JTS03" && SerialList.Parse("JTR54–JTR56, jtr60; JTR62 - JTR63").Count == 6
+                  && SerialList.Parse("JTR98–JTS01").SequenceEqual(new[] { "JTR98", "JTR99", "JTS01" }), "a request's serials are written and read as ranges");
 
-            // printing chosen rows: the rows become a spreadsheet for the print dialog, then are marked issued
-            var ds = db.ToDataSource(new[] { 1, 4 });
+            // filters
+            Check(log.Shown(new JumperLog.Filter { Dept = "SERVICE" }).Count == 4 && log.Shown(new JumperLog.Filter { From = new DateTime(2026, 12, 2), To = new DateTime(2026, 12, 31) }).SequenceEqual(new[] { 1 })
+                  && log.Shown(new JumperLog.Filter { Search = "jtr97" }).SequenceEqual(new[] { 4 }) && log.Shown(new JumperLog.Filter { EmployeeId = "0042" }).SequenceEqual(new[] { 1 }),
+                "the filters find rows by Dept (any case), date, search and 8ID");
+
+            // printing chosen rows: each card's number is its serial
+            var ds = log.ToDataSource(new[] { 1, 4 });
             var jt = Templates.JumperTagForTests();
             var ojt = new PrintForm.Options("JTH050", 2, new[] { 0 }, CardRenderer.ColorMode.Standard, ds, 0);
-            Check(!PrintForm.Check(jt, ojt).Numbered && ojt.CardNo(0, false) == "JTA02" && ojt.CardNo(1, false) == "JTA05" && PrintForm.Check(jt, ojt).Blocking.Count == 0,
-                "printing database rows, the card number is each row's Serial Number, not the counter");
-            Check(ojt.Label(1, false) == "JTA05 · Cy Ong" && new PrintForm.Options("JTH050", 2, new[] { 0 }, CardRenderer.ColorMode.Standard).Label(1, true) == "JTH051",
-                "cards are called by serial and name when printed from the database, by number otherwise");
-            Check(ds.Rows.Count == 2 && ds.Value(0, "Serial Number") == "JTA02" && ds.Value(1, "Employee ID") == "777" && ds.Value(1, "No") == "5" && ds.HasColumn("Name"), "chosen rows print with {{Name}}, {{Employee ID}} and {{Serial Number}}");
-            db.MarkIssued(new[] { 4 }, new DateTime(2026, 12, 7));
-            Check(db.Rows[4].Status == "issued" && db.Rows[4].Date == "2026-12-07", "printed rows are marked issued (as the database spells it), dated that day");
+            Check(!PrintForm.Check(jt, ojt).Numbered && ojt.CardNo(0, false) == "JTA02" && ojt.CardNo(1, false) == "JTR97" && PrintForm.Check(jt, ojt).Blocking.Count == 0,
+                "printing log rows, the card number is each row's Serial Number, not the counter");
+            Check(ds.Value(0, "8ID") == "0042" && ds.Value(1, "Employee ID") == "30070737" && ds.Value(0, "Name") == "Bo Tan" && ojt.Label(1, false) == "JTR97 · Gowtham",
+                "log rows print with {{Name}}, {{8ID}} (also {{Employee ID}}) and {{Serial Number}}");
 
-            // saving and the backup
-            db.Save();
-            Check(CardDatabase.Load().Rows.Count == 5 && CardDatabase.Load().SerialAt(4) == "JTA05" && CardDatabase.Load().Rows[0].EmployeeId == "12345678", "the database is saved and read back");
-            Check(CardDatabase.Backup("test") is { } bk && File.Exists(bk), "a backup of the database can be kept");
+            // Make tags: rows at the end of the log on the next serials, then the request is marked
+            var made = JumperWork.MakeTags(jlogPath, reqPath, "2", null, fw, out var makeNote);
+            var log2 = JumperLog.Load(jlogPath, fw); var req2 = JumperRequests.Load(reqPath, fw);
+            int p99 = log2.Find("JTR99"), ps1 = log2.Find("JTS01"), ps2 = log2.Find("JTS02");
+            Check(made.SequenceEqual(new[] { "JTR99", "JTS01", "JTS02" }) && log2.Count == 9 && p99 == 6 && ps2 == 8,
+                $"Make tags adds a row per jumper at the end of the log on the next serials ({string.Join(", ", made)})");
+            Check(log2.Text(p99, JumperLog.Status) == "tag created" && log2.Text(ps2, JumperLog.Type) == "Probe Type" && log2.Text(ps1, JumperLog.Name) == "Dhanaraj Parasuraman"
+                  && log2.Raw(ps1, JumperLog.Id8) is 22223333.0 && log2.Text(p99, JumperLog.Dept) == "Quality Control" && log2.Text(ps2, JumperLog.No) == "9",
+                "each new row has the person, their 8ID (a number), the department, the type, “tag created” and No = its place");
+            var r2 = req2.Find("2");
+            Check(req2.Status(r2) == "tag created" && req2.SerialText(r2) == "JTR99–JTS02" && Pending.Load().Count == 0, $"the request becomes “tag created” with its serials ({req2.SerialText(r2)})");
 
-            // export: laid out as the original sheet, and read back the same
-            var xlsx = Path.Combine(dbDir, "export.xlsx");
-            db.Export(xlsx, Enumerable.Range(0, db.Rows.Count).ToList());
-            using (var zip = System.IO.Compression.ZipFile.OpenRead(xlsx))
+            // printing: Issued with the date; the request is Completed once all its tags are
+            Pending.Add(JumperWork.PrintedChanges(log2, req2, new[] { p99, ps1 }, new DateTime(2026, 12, 9)));
+            var flushed = Pending.Flush(fw);
+            var log3 = JumperLog.Load(jlogPath, fw); var req3 = JumperRequests.Load(reqPath, fw);
+            Check(flushed.Written == 4 && log3.Text(p99, JumperLog.Status) == "Issued" && log3.Raw(ps1, JumperLog.Date) is DateTime pd && pd == new DateTime(2026, 12, 9) && log3.Text(ps2, JumperLog.Status) == "tag created"
+                  && req3.Status(req3.Find("2")) == "tag created", "printed tags become Issued (as the log spells it), dated; the request waits for its last tag");
+            Pending.Add(JumperWork.PrintedChanges(log3, req3, new[] { ps2 }, new DateTime(2026, 12, 9)));
+            Pending.Flush(fw);
+            Check(JumperRequests.Load(reqPath, fw) is var req4 && req4.Status(req4.Find("2")) == "Completed", "when its last tag is issued, the request becomes Completed");
+
+            // a cell changed in Excel after it was read is a conflict, never overwritten
+            var stale = JumperLog.Load(jlogPath, fw);
+            int ann = stale.Find("JTA01");
+            var edited = JumperLog.Load(jlogPath, fw);
+            Pending.Add(new[] { Pending.Make(jlogPath, edited.Sheet, "Serial Number", "JTA01", "Name", "Ann Lee", "Ann Leigh") });
+            Pending.Flush(fw);
+            Pending.Add(new[] { Pending.Make(jlogPath, stale.Sheet, "Serial Number", "JTA01", "Name", "Ann Lee", "Ann L.") });
+            var conflict = Pending.Flush(fw);
+            Check(conflict.Written == 0 && conflict.Problems.Any(p => p.Contains("Ann Leigh")) && JumperLog.Load(jlogPath, fw).Text(ann, JumperLog.Name) == "Ann Leigh" && Pending.Load().Count == 0,
+                "a cell someone changed meanwhile is reported, not overwritten");
+            Pending.Add(new[] { Pending.Make(jlogPath, stale.Sheet, "Serial Number", "JKDA019", "Status", "Returned", "Lost") });
+            Check(Pending.Flush(fw).Problems.Any(p => p.Contains("two rows")), "a serial on two rows is never written to");
+
+            // Excel busy: the change waits (saved on disk), then goes in
+            fw.Busy = true;
+            Pending.Add(new[] { Pending.Make(jlogPath, stale.Sheet, "Serial Number", "JTA02", "Dept", "service", "Service") });
+            var busy = Pending.Flush(fw);
+            Check(busy.Waiting == 1 && Pending.Load().Count == 1, "while Excel is busy the change waits, kept on disk");
+            fw.Busy = false;
+            Check(Pending.Flush(fw).Written == 1 && Pending.Load().Count == 0 && JumperLog.Load(jlogPath, fw).Text(1, JumperLog.Dept) == "Service", "then it is written");
+
+            // another PC took the next serial meanwhile: the serials are worked out again
+            fw.BeforeAppend = path =>
             {
-                string Part(string n) { using var r = new StreamReader(zip.GetEntry(n).Open()); return r.ReadToEnd(); }
-                var sheetXml = Part("xl/worksheets/sheet1.xml"); var wb = Part("xl/workbook.xml"); var stylesXml = Part("xl/styles.xml");
-                Check(wb.Contains("<sheet name=\"Database\"") && sheetXml.Contains("<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>") && sheetXml.Contains("<autoFilter ref=\"A1:H6\"/>"),
-                    "the export is sheet Database with a frozen header row and filter buttons");
-                Check(sheetXml.Contains("width=\"19.140625\"") && sheetXml.Contains("width=\"34.85546875\"") && stylesXml.Contains("numFmtId=\"14\"") && stylesXml.Contains("horizontal=\"center\"") && sheetXml.Contains("<c r=\"H2\" s=\"3\"><v>46357</v></c>"),
-                    "the export has the original column widths, centred cells and the date as a short date");
-                Check(sheetXml.Contains("<c r=\"D2\" s=\"1\"><v>12345678</v></c>") && sheetXml.Contains("<c r=\"D3\" s=\"1\" t=\"s\">"), "employee IDs are numbers as in the original, except with a leading 0");
-            }
-            var reread = CardDatabase.ReadImport(xlsx);
-            Check(reread.Gaps.Count == 0 && reread.Rows.Count == 5 && reread.Rows[0].Name == "Ann Lee" && reread.Rows[1].EmployeeId == "0042" && reread.Rows[0].Date == "2026-12-01" && reread.Rows[4].Date == "2026-12-07",
-                "an exported sheet imports back the same");
-            var filtered = Path.Combine(dbDir, "filtered.xlsx");
-            db.Export(filtered, db.Shown(new CardDatabase.Filter { Status = "issued" }));
-            var fb = TableReader.Read(filtered)[0];
-            Check(fb.Rows.Count == 3 && fb.Rows[2][0] == "5" && fb.Rows[2][1] == "JTA05", "exporting the filtered rows keeps their No and serial");
+                fw.BeforeAppend = null;
+                var b = Model.Excel.Xlsx.Read(path, "Serial Number");
+                var rows = b.Sheets[0].Rows.Select(r => r.Values).ToList();
+                rows.Add(JumperFixtures.LogRow(10, "JTS03", "Other PC", 1.0, "Service", "Pin Type", "tag created", null));
+                JumperFixtures.WriteLog(path, rows);
+                Model.Excel.Xlsx.Forget(path);
+            };
+            var again = JumperWork.AddRows(jlogPath, new[] { new JumperWork.NewRow("Walk In", "555", "Service", "Pin Type") }, null, fw, out _);
+            Check(again.SequenceEqual(new[] { "JTS04" }) && JumperLog.Load(jlogPath, fw).Find("JTS03") >= 0, $"a serial taken on another PC meanwhile is skipped ({string.Join(", ", again)})");
 
-            // the user's own sheet, when it is on this computer
-            var theirs = @"C:\Users\TKE\Documents\Claude\Card-designer.xlsx";
-            if (File.Exists(theirs))
-            {
-                var ti = CardDatabase.ReadImport(theirs);
-                Check(ti.Rows.Count > 0 && Serials.Valid(ti.FirstSerial), $"the original sheet imports ({ti.Rows.Count} rows, breaks: {string.Join(", ", ti.Gaps.Take(3))})");
-            }
+            // Check workbooks
+            Fresh();
+            log = JumperLog.Load(jlogPath, fw); req = JumperRequests.Load(reqPath, fw);
+            var jissues = JumperWork.Check(log, req);
+            Check(jissues.Any(i => i.Kind == "Serial on two rows" && i.Where == "JKDA019" && i.Fix == null) && jissues.Count(i => i.Kind == "No out of sequence" && i.Fix != null) == 2
+                  && jissues.Any(i => i.Kind == "Status spelled another way" && i.Where == "JTA02" && i.Fix != null) && jissues.Any(i => i.Kind == "Dept spelled another way" && i.Where == "JTA02")
+                  && jissues.Any(i => i.Kind == "Serial not in the log" && i.Where == "Request 3" && i.Fix == null),
+                "Check workbooks finds a serial on two rows, No out of sequence, other spellings and serials missing from the log: " + string.Join("; ", jissues.Select(i => i.Kind + " " + i.Where)));
+            Pending.Add(jissues.Where(i => i.Fix != null).Select(i => i.Fix));
+            Pending.Flush(fw);
+            var after = JumperWork.Check(JumperLog.Load(jlogPath, fw), JumperRequests.Load(reqPath, fw));
+            Check(after.All(i => i.Fix == null) && JumperLog.Load(jlogPath, fw).Text(4, JumperLog.No) == "5", "its fixes go into the workbook and are gone from the next check");
 
-            // the window: filter, clear, print chosen rows
-            using var dbf = new DatabaseForm((owner, data, printed) => printed(Enumerable.Range(0, data.Rows.Count).ToList()), db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+            // the window
+            Fresh();
+            if (File.Exists(Pending.FilePath)) File.Delete(Pending.FilePath);
+            DatabaseForm.RunNowForTests = true; DatabaseForm.AskForWorkbooks = false;
+            var dbSettings = new Settings();
+            dbSettings.ThisPc.LogBook = jlogPath; dbSettings.ThisPc.RequestBook = reqPath;
+            var printedData = new List<DataSource>();
+            using var dbf = new DatabaseForm((owner, data, printed) => { printedData.Add(data); printed(Enumerable.Range(0, data.Rows.Count).ToList()); }, dbSettings, fw) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
             dbf.Show(); Application.DoEvents();
-            Check(dbf.ShownCount == 5, "the Database window shows every row");
-            Check(FindAll<SmoothGrid>(dbf).Single().Buffered, "the Database table draws off screen, so scrolling doesn't flicker");
+            Check(dbf.ShownCount == 6 && dbf.Log != null && dbf.Requests != null, $"the Database window shows the Jumper log ({dbf.ShownCount} rows)");
+            Check(FindAll<SmoothGrid>(dbf).All(g => g.Buffered), "the Database tables draw off screen, so scrolling doesn't flicker");
             dbf.SetFilterForTests(deptValue: "Service");
-            Check(dbf.ShownCount == 2, $"the Database window filters by Dept ({dbf.ShownCount})");
+            Check(dbf.ShownCount == 4, $"the Database window filters by Dept ({dbf.ShownCount})");
             dbf.ClearFilter();
-            Check(dbf.ShownCount == 5, "Clear filter shows every row again");
-            bool savedWhilePrinting = false;
-            using (var early = new DatabaseForm((o, d, done) => { done(new[] { 0 }); savedWhilePrinting = CardDatabase.Load().Rows[4].Status == "issued"; }, db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
-            {
-                db.Rows[4].Status = "created"; db.Save();
-                early.PrintRows(new List<int> { 4 });
-            }
-            Check(savedWhilePrinting, "printed rows are saved as issued at once, while the print dialog is still open");
-            dbf.PrintRows(new List<int> { 0, 1 });
-            Check(db.Rows[1].Status == "issued" && db.Rows[1].Date == DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) && CardDatabase.Load().Rows[1].Status == "issued", "rows printed from the Database window are marked issued and saved");
-            // one employee's 10 Pin cards: Add rows with the name and ID gives 10 rows in sequence, ready to print
-            using (var af = new AddRowsForm(db) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
-            {
-                af.Show(); Application.DoEvents();
-                af.FillForTests(10, "", "12345678", "Pin");
-                var oneTemplate = af.Template;
-                Check(oneTemplate.Name == "Ann Lee" && oneTemplate.Dept == "Service" && oneTemplate.EmployeeId == "12345678" && oneTemplate.Type == "Pin", $"an Employee ID already in the database brings its name and Dept to Add rows ({oneTemplate.Name}, {oneTemplate.Dept})");
-                int start = db.Add(af.Count, oneTemplate);
-                Check(db.Rows.Count == start + 10 && Enumerable.Range(start, 10).All(i => db.Rows[i].Name == "Ann Lee" && db.Rows[i].Type == "Pin")
-                      && db.SerialAt(start) == "JTA06" && db.SerialAt(start + 9) == "JTA15",
-                    $"10 cards for one employee get 10 serials in sequence ({db.SerialAt(start)} → {db.SerialAt(start + 9)})");
-                var ten = db.ToDataSource(Enumerable.Range(start, 10).ToList());
-                Check(ten.Value(0, "Serial Number") == "JTA06" && ten.Value(9, "Serial Number") == "JTA15" && ten.Value(9, "Name") == "Ann Lee", "the 10 cards print the same name, each with its own serial");
-                af.Close();
-            }
-            dbf.Refresh();
-            dbf.PasteInto(new List<int> { 2, 3 }, 5, "Clip Type");
-            Check(db.Rows[2].Type == "Clip Type" && db.Rows[3].Type == "Clip Type" && CardDatabase.Load().Rows[3].Type == "Clip Type", "one pasted value goes into every chosen row, and is saved");
+            dbf.PasteInto(new List<int> { 4, 5 }, JumperLog.Dept, "Installation");
+            Check(JumperLog.Load(jlogPath, fw).Text(5, JumperLog.Dept) == "Installation" && dbf.Log.Text(4, JumperLog.Dept) == "Installation", "a value typed or pasted into chosen rows goes into the workbook");
+            dbf.PrintRows(new List<int> { 4 });
+            var printedLog = JumperLog.Load(jlogPath, fw);
+            Check(printedData.Count == 1 && printedData[0].Value(0, "Serial Number") == "JTR97" && printedLog.Text(4, JumperLog.Status) == "Issued" && JumperLog.DateOf(printedLog.Raw(4, JumperLog.Date)) == DateTime.Today,
+                "rows printed from the Database window become Issued, dated today, in the workbook");
 
-            // the calendar: on a date cell, and on the date filter boxes
+            // the calendar on a date cell
             dbf.ChooseForTests(new[] { 0 });
             dbf.PickDate(0);
             Application.DoEvents();
@@ -415,18 +466,21 @@ static class SelfTest
             Check(cal != null && cal.Month == new DateTime(2026, 12, 1), "double-clicking a date opens a calendar at that row's month");
             cal?.Choose(new DateTime(2026, 12, 25));
             Application.DoEvents();
-            Check(db.Rows[0].Date == "2026-12-25" && CardDatabase.Load().Rows[0].Date == "2026-12-25" && DatePopup.OpenForTests == null, "a day chosen in the calendar becomes the row's date, is saved, and the calendar closes");
-            var fromBox = FindAll<TextBox>(dbf).First(t => t.PlaceholderText == DateTime.Today.AddMonths(-1).ToShortDateString());
-            SendMessage(fromBox.Handle, 0x0100, (IntPtr)(int)Keys.F4, IntPtr.Zero); Application.DoEvents();
-            cal = DatePopup.OpenForTests;
-            cal?.Turn(-1);
-            Check(cal != null && cal.Month == new DateTime(DateTime.Today.AddMonths(-1).Year, DateTime.Today.AddMonths(-1).Month, 1), "the date filter box opens a calendar (this month first), whose arrows turn the month");
-            cal?.Choose(new DateTime(2026, 12, 20));
-            Application.DoEvents();
-            dbf.ApplyFilter();
-            Check(fromBox.Text == new DateTime(2026, 12, 20).ToShortDateString() && dbf.ShownCount == 1, $"a day chosen for date from fills the box and filters ({fromBox.Text}, {dbf.ShownCount} shown)");
-            dbf.ClearFilter();
+            Check(JumperLog.DateOf(JumperLog.Load(jlogPath, fw).Raw(0, JumperLog.Date)) == new DateTime(2026, 12, 25) && DatePopup.OpenForTests == null, "a day chosen in the calendar goes into the workbook");
+
+            // requests: not completed first; Make tags and print
+            dbf.ShowPage(1);
+            Check(dbf.Page == 1 && dbf.ShownRequestCount == 3, $"the Requests page shows the requests not completed ({dbf.ShownRequestCount})");
+            dbf.MakeTags("4", null);
+            var madeLog = JumperLog.Load(jlogPath, fw); var madeReq = JumperRequests.Load(reqPath, fw);
+            int vinu = madeLog.Find("JTR99");
+            Check(vinu == 6 && madeLog.Text(vinu, JumperLog.Name) == "Vinu Wilson" && madeLog.Text(vinu, JumperLog.Id8) == "0099" && madeLog.Text(vinu, JumperLog.Status) == "Issued"
+                  && printedData.Count == 2 && printedData[1].Rows.Count == 1 && madeReq.Status(madeReq.Find("4")) == "Completed" && madeReq.SerialText(madeReq.Find("4")) == "JTR99",
+                $"Make tags and print: the tag is made, printed, Issued, and the request Completed ({madeReq.Status(madeReq.Find("4"))}, {madeReq.SerialText(madeReq.Find("4"))})");
+            Check(dbf.Page == 0 && Pending.Load().Count == 0, "after making tags the page shows the log, with nothing left waiting");
+            Check(dbf.HelpTopic == "database" && Manual.HelpTopics.Contains("database"), "F1 in the Database window opens its topic");
             dbf.Close();
+            DatabaseForm.RunNowForTests = false;
         }
 
         // ── Equal spacing while dragging ──
@@ -884,29 +938,61 @@ static class SelfTest
                 vf.Show(); Application.DoEvents();
                 Snap(vf, Path.Combine(outDir, $"versions{tag}.png"));
             }
-            // the card database: a few dozen cards, some filtered out
+            // the Database page: a busy Jumper log and a dozen requests
             {
-                var sdb = new CardDatabase();
-                string[] names = { "Aisyah Rahman", "Benjamin Tan", "Chong Wei Ming", "Deepa Nair", "Elaine Goh", "Farid Ismail", "Grace Lim", "Hafiz Osman", "Irene Wong", "Jason Lee", "Kumar Pillai", "Lina Yusof" };
-                string[] depts = { "Service", "New Installation", "Modernisation", "Engineering" };
-                string[] kinds = { "Pin Type", "Probe Type", "Clip Type" };
-                string[] states = { "issued", "issued", "created", "Returned", "Replaced", "Resigned" };
-                for (int i = 0; i < 48; i++)
-                    sdb.Rows.Add(new CardDatabase.Row { Name = names[i % names.Length], EmployeeId = (12345600 + i * 7).ToString(), Dept = depts[i % 4], Type = kinds[i % 3], Status = states[i % 6], Date = new DateTime(2026, 11, 1).AddDays(i).ToString("yyyy-MM-dd") });
-                sdb.Rows[5].Status = "Void";
-                using (var df = new DatabaseForm((o, d, done) => { }, sdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                var sdir = Path.Combine(outDir, "workbooks"); Directory.CreateDirectory(sdir);
+                string slog = Path.Combine(sdir, "Jumper-log.xlsx"), sreq = Path.Combine(sdir, "Jumper-request.xlsx");
+                JumperFixtures.WriteBusy(slog, sreq, 48);
+                if (File.Exists(Pending.FilePath)) File.Delete(Pending.FilePath);
+                var dset = new Settings();
+                dset.ThisPc.LogBook = slog; dset.ThisPc.RequestBook = sreq;
+                DatabaseForm.RunNowForTests = true; DatabaseForm.AskForWorkbooks = false;
+                using (var df = new DatabaseForm((o, d, done) => { }, dset, new FileWriter()) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
                     df.Show(); Application.DoEvents();
                     df.ChooseForTests(new[] { 2, 3, 4 });
+                    // a change waiting for Excel shows in amber
+                    Pending.Add(new[] { Pending.Make(slog, df.Log.Sheet, "Serial Number", df.Log.SerialAt(6), "Status", df.Log.Raw(6, JumperLog.Status), "Lost") });
+                    df.Reload(background: false);
                     Application.DoEvents();
                     Snap(df, Path.Combine(outDir, $"database{tag}.png"));
+                    File.Delete(Pending.FilePath);
+                    df.ShowPage(1);
+                    df.ChooseRequestForTests("10");
+                    df.ShowPage(1);
+                    Application.DoEvents();
+                    Snap(df, Path.Combine(outDir, $"database-requests{tag}.png"));
+                    df.ShowPage(0);
                     if (!dark)
                     {
-                        df.SetFilterForTests(deptValue: "Service", statusValue: "issued");
+                        df.SetFilterForTests(deptValue: "Service", statusValue: "Issued");
                         Application.DoEvents();
                         Snap(df, Path.Combine(outDir, "database-filtered.png"));
+                        using (var mt = new MakeTagsForm(df.Log, df.Requests, df.Requests.Find("10"), new List<string>()) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                        {
+                            mt.Show(); Application.DoEvents();
+                            Snap(mt, Path.Combine(outDir, "database-maketags.png"));
+                        }
+                        using (var wf = new WorkbooksForm(slog, sreq) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                        {
+                            wf.Show(); Application.DoEvents();
+                            Snap(wf, Path.Combine(outDir, "database-workbooks.png"));
+                        }
                     }
+                    if (mode is Theme.Mode.Light or Theme.Mode.Dark)
+                        using (var cf = new CheckWorkbooksForm(JumperWork.Check(df.Log, df.Requests)) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                        {
+                            cf.Show(); Application.DoEvents();
+                            Snap(cf, Path.Combine(outDir, $"database-check{tag}.png"));
+                        }
+                    if (!dark)
+                        using (var af = new AddRowsForm(df.Log) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+                        {
+                            af.Show(); Application.DoEvents();
+                            Snap(af, Path.Combine(outDir, "database-add.png"));
+                        }
                 }
+                DatabaseForm.RunNowForTests = false;
                 using (var calendar = new DatePicker(new DateTime(2026, 12, 7)))
                 {
                     calendar.CreateControl();
@@ -914,12 +1000,6 @@ static class SelfTest
                     calendar.DrawToBitmap(bmp, new Rectangle(Point.Empty, calendar.Size));
                     bmp.Save(Path.Combine(outDir, $"datepicker{tag}.png"), ImageFormat.Png);
                 }
-                if (!dark)
-                    using (var af = new AddRowsForm(sdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
-                    {
-                        af.Show(); Application.DoEvents();
-                        Snap(af, Path.Combine(outDir, "database-add.png"));
-                    }
             }
             if (!dark)
             {
@@ -933,9 +1013,9 @@ static class SelfTest
                     Application.DoEvents();
                     Snap(print, Path.Combine(outDir, "print.png"));
                     // printing rows from the card database: each card shows its row's serial
-                    var pdb = new CardDatabase();
-                    pdb.Add(3, new CardDatabase.Row { Name = "Aisyah Rahman", EmployeeId = "12345600", Type = "Pin Type", Status = "created" });
-                    print.SetData(pdb.ToDataSource(new[] { 0, 1, 2 }));
+                    var plog = Path.Combine(outDir, "print-log.xlsx");
+                    JumperFixtures.WriteLog(plog, Enumerable.Range(0, 3).Select(i => JumperFixtures.LogRow(i + 1, Serials.At("JTR54", i), "Aisyah Rahman", 12345600.0, "Service", "Pin Type", "tag created", null)).ToList());
+                    print.SetData(JumperLog.Load(plog, null).ToDataSource(new[] { 0, 1, 2 }));
                     var dataWait = DateTime.Now.AddSeconds(8); int shownBefore = print.PreviewsShown;
                     while (DateTime.Now < dataWait && print.PreviewsShown == shownBefore) { Application.DoEvents(); Thread.Sleep(20); }
                     Application.DoEvents();
@@ -1367,19 +1447,19 @@ static class SelfTest
                     $"the reprint is JTG022 and JTG026 and the next number stays JTG030 ({PrintHistory.Load()[0].First} → {PrintHistory.Load()[0].Last}, next {settings.NextCardNumber})");
             }
             PrintResultForm.FailedForTests = null;
-            // the card database: chosen rows print through the print dialog; the ones that printed correctly are marked issued
+            // rows of the Jumper log: chosen rows print through the print dialog; the ones that printed correctly are marked issued
             {
-                var cdb = new CardDatabase();
-                cdb.Add(3, new CardDatabase.Row { Dept = "Service", Status = "created" });
-                for (int i = 0; i < 3; i++) cdb.Rows[i].Name = "Person " + (i + 1);
-                var rows = cdb.ToDataSource(new[] { 0, 1, 2 });
+                var ilog = Path.Combine(dir, "interact-log.xlsx");
+                JumperFixtures.WriteLog(ilog, Enumerable.Range(0, 5).Select(i => JumperFixtures.LogRow(i + 1, Serials.At("JTA01", i), "Person " + (i + 1), 1000.0 + i, "Service", "Pin Type", "tag created", null)).ToList());
+                var jl = JumperLog.Load(ilog, null);
+                var rows = jl.ToDataSource(new[] { 0, 1, 2 });
                 int firstGood = -1, goodCount = 0;
                 string nextBefore = settings.NextCardNumber;
                 PrintResultForm.AnswerForTests = sent => 2;   // the first 2 of 3 printed correctly
                 using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
                     pf.SetData(rows);
-                    pf.RowsPrinted += (d, done) => { if (d == rows) { firstGood = done.Count > 0 ? done[0] : -1; goodCount = done.Count; cdb.MarkIssued(done, DateTime.Today); } };
+                    pf.RowsPrinted += (d, done) => { if (d == rows) { firstGood = done.Count > 0 ? done[0] : -1; goodCount = done.Count; } };
                     pf.Show(); Application.DoEvents();
                     FindAll<TextBox>(pf).First(t => t.MaxLength == 40).Text = "JTG010";
                     Application.DoEvents();
@@ -1388,35 +1468,36 @@ static class SelfTest
                 }
                 var dbRun = PrintHistory.Load()[0];   // newest first
                 Check(settings.NextCardNumber == nextBefore && dbRun.First == "JTA01" && dbRun.Last == "JTA03" && dbRun.Start == "",
-                    $"a database run prints the rows' serials and leaves the card counter alone (history {dbRun.First} → {dbRun.Last}, next {settings.NextCardNumber})");
-                Check(firstGood == 0 && goodCount == 2 && cdb.Rows[0].Status == "issued" && cdb.Rows[1].Status == "issued" && cdb.Rows[2].Status == "created",
-                    $"printing database rows marks only the cards that printed correctly as issued ({goodCount} from row {firstGood + 1})");
-                // a misprint in the middle of database rows: only the good rows are issued, the bad ones print again
-                var cdb2 = new CardDatabase();
-                cdb2.Add(5, new CardDatabase.Row { Dept = "Service", Status = "created" });
-                var rows5 = cdb2.ToDataSource(new[] { 0, 1, 2, 3, 4 });
+                    $"a run of log rows prints the rows' serials and leaves the card counter alone (history {dbRun.First} → {dbRun.Last}, next {settings.NextCardNumber})");
+                Check(firstGood == 0 && goodCount == 2, $"only the cards that printed correctly are reported to be marked issued ({goodCount} from row {firstGood + 1})");
+                // a misprint in the middle of log rows: only the good rows are issued, the bad ones print again
+                var rows5 = jl.ToDataSource(new[] { 0, 1, 2, 3, 4 });
                 var issuedRuns = new List<List<int>>();
                 PrintResultForm.AnswerForTests = null;
                 PrintResultForm.FailedForTests = sent => sent == 5 ? new[] { 1, 3 } : Array.Empty<int>();
                 using (var pf = new PrintForm(canvas.Project, settings) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
                 {
                     pf.SetData(rows5);
-                    pf.RowsPrinted += (d, done) => { issuedRuns.Add(done.ToList()); cdb2.MarkIssued(done, DateTime.Today); };
+                    pf.RowsPrinted += (d, done) => issuedRuns.Add(done.ToList());
                     pf.Show(); Application.DoEvents();
                     Call(pf, "PrintCards"); Application.DoEvents();
                     bool stillOpen = !pf.IsDisposed && pf.Visible;
                     Call(pf, "PrintCards"); Application.DoEvents();
                     var again = PrintHistory.Load()[0];
                     Check(stillOpen && issuedRuns.Count == 2 && issuedRuns[0].SequenceEqual(new[] { 0, 2, 4 }) && issuedRuns[1].SequenceEqual(new[] { 1, 3 })
-                          && again.First == cdb2.SerialAt(1) && again.Last == cdb2.SerialAt(3) && cdb2.Rows.All(r => r.Status == "issued"),
-                        $"database rows 2 and 4 misprinted: rows 1, 3, 5 are issued, then 2 and 4 print again ({string.Join(" / ", issuedRuns.Select(r => string.Join(",", r)))}; {again.First} → {again.Last})");
+                          && again.First == jl.SerialAt(1) && again.Last == jl.SerialAt(3),
+                        $"log rows 2 and 4 misprinted: rows 1, 3, 5 are issued, then 2 and 4 print again ({string.Join(" / ", issuedRuns.Select(r => string.Join(",", r)))}; {again.First} → {again.Last})");
                     if (!pf.IsDisposed) pf.Close();
                 }
                 PrintResultForm.FailedForTests = null;
-                using var dbf = new DatabaseForm((o, d, done) => { }, cdb) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+                var dset = new Settings();
+                dset.ThisPc.LogBook = ilog;
+                DatabaseForm.RunNowForTests = true; DatabaseForm.AskForWorkbooks = false;
+                using var dbf = new DatabaseForm((o, d, done) => { }, dset, new FileWriter()) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
                 dbf.Show(); Application.DoEvents();
-                Check(F1(dbf) && Manual.OpenedForTests == "database", "F1 in the Database window opens Card database");
+                Check(F1(dbf) && Manual.OpenedForTests == "database", "F1 in the Database window opens its topic");
                 dbf.Close();
+                DatabaseForm.RunNowForTests = false;
             }
             PrintResultForm.AnswerForTests = null;
             PrintForm.PrintToFileForTests = null;
@@ -1681,9 +1762,14 @@ static class SelfTest
     /// rows are drawn on screen half-done (with the grid drawing straight to the screen).</summary>
     static void DatabaseScrollTiming()
     {
-        var db = new CardDatabase();
-        for (int i = 0; i < 1500; i++) db.Rows.Add(new CardDatabase.Row { Name = "Person " + i, EmployeeId = (12345600 + i).ToString(), Dept = "Service", Type = "Pin Type", Status = "issued", Date = "2026-12-01" });
-        using var f = new DatabaseForm((o, d, done) => { }, db) { StartPosition = FormStartPosition.CenterScreen };
+        var tdir = Path.Combine(Path.GetTempPath(), "cardstudio-timing"); Directory.CreateDirectory(tdir);
+        string tlog = Path.Combine(tdir, "Jumper-log.xlsx"), treq = Path.Combine(tdir, "Jumper-request.xlsx");
+        JumperFixtures.WriteBusy(tlog, treq, 1500);
+        var tset = new Settings();
+        tset.ThisPc.LogBook = tlog; tset.ThisPc.RequestBook = treq;
+        DatabaseForm.RunNowForTests = true; DatabaseForm.AskForWorkbooks = false;
+        using var f = new DatabaseForm((o, d, done) => { }, tset, new FileWriter()) { StartPosition = FormStartPosition.CenterScreen };
+        DatabaseForm.RunNowForTests = false;
         f.Show(); Pump(500);
         var grid = FindAll<SmoothGrid>(f).First();
         var times = new List<double>();

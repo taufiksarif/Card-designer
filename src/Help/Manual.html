@@ -62,7 +62,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 </ol>
 <h3>The window</h3>
 <ul>
-<li><span class="b">Top bar:</span> the design's name, undo and redo, <span class="b">Theme</span>, <span class="b">Fill-in</span> mode, <span class="b">Help</span> (this manual and About), <span class="b">New</span>, <span class="b">Open</span>, <span class="b">Save project</span>, <span class="b">Templates</span>, <span class="b">Database</span> (the record of every card and its serial number, see <a href="#database">Card database</a>) and <span class="b">Print cards</span>.</li>
+<li><span class="b">Top bar:</span> the design's name, undo and redo, <span class="b">Theme</span>, <span class="b">Fill-in</span> mode, <span class="b">Help</span> (this manual and About), <span class="b">New</span>, <span class="b">Open</span>, <span class="b">Save project</span>, <span class="b">Templates</span>, <span class="b">Database</span> (the shared Jumper log and request workbooks, see <a href="#database">Database</a>) and <span class="b">Print cards</span>.</li>
 <li><span class="b">Left:</span> <span class="b">Card setup</span> (card size, orientation, background), <span class="b">Layers</span>, the list of everything on the side you are designing, and <span class="b">Versions…</span>, earlier versions of the design (see <a href="#versions">Design versions</a>).</li>
 <li><span class="b">Middle:</span> the card. Above it, <span class="b">Front</span> / <span class="b">Back</span> and the <span class="b">Add</span> buttons. Below it, the status bar with the pointer's position, <span class="b">Safe area</span>, <span class="b">Grid</span> and the zoom.</li>
 <li><span class="b">Right:</span> <span class="b">Properties</span> of the selected item.</li>
@@ -267,7 +267,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <p>After every run, Card Studio asks:</p>
 <ul>
 <li><span class="b">All printed:</span> the next card number moves on past the run, and the dialog closes.</li>
-<li><span class="b">Some printed…:</span> a list of the cards sent opens, all ticked. <span class="b">Untick the cards that came out wrong</span>, wherever they are in the run (a ribbon wrinkle can spoil card 3 of 10 while the rest are fine), then choose <span class="b">OK</span>. The next number moves on past the last good card, and the print dialog stays open with exactly the cards to print again. Cards from the <a href="#database">card database</a> are marked issued only when they printed correctly.</li>
+<li><span class="b">Some printed…:</span> a list of the cards sent opens, all ticked. <span class="b">Untick the cards that came out wrong</span>, wherever they are in the run (a ribbon wrinkle can spoil card 3 of 10 while the rest are fine), then choose <span class="b">OK</span>. The next number moves on past the last good card, and the print dialog stays open with exactly the cards to print again. Tags printed from the <a href="#database">Database</a> are marked Issued in the Jumper log only when they printed correctly.</li>
 <li><span class="b">None printed:</span> the number stays, so the same cards can be printed again.</li>
 </ul>
 <p>The question must be answered: the window can't be closed without choosing. Card Studio also asks when printing failed with an error part-way through, about the cards that had already gone to the printer.</p>
@@ -278,7 +278,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 </ol>
 <div class="warn">If the printer itself stopped with an error, also clear the job in Windows (<span class="b">Settings → Bluetooth &amp; devices → Printers &amp; scanners</span> → the printer → <span class="b">Open print queue</span>) before continuing, or the old job may print again when the printer is ready.</div>
 <p>When the cards left follow one another, the card number (or the rows, with a spreadsheet) moves to the first of them. When they are here and there, the dialog lists them by name and the number and rows are fixed until they print; opening another spreadsheet starts afresh. The <a href="#history">print history</a> records how much of each run printed, and choosing such a run there prints just those cards again.</p>
-<p>If the cards left are ones the card number has already moved past (card 3 spoilt, cards 4–10 fine), or spreadsheet rows, only the print dialog still holds them: closing it asks first, because they would not come back by themselves. Cards from the <a href="#database">card database</a> stay not issued, so they can be chosen there again.</p>
+<p>If the cards left are ones the card number has already moved past (card 3 spoilt, cards 4–10 fine), or spreadsheet rows, only the print dialog still holds them: closing it asks first, because they would not come back by themselves. Tags from the <a href="#database">Database</a> stay not issued, so they can be chosen there again.</p>
 </section>
 
 <section id="merge">
@@ -296,27 +296,35 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 </section>
 
 <section id="database">
-<h2>Card database</h2>
-<p class="lead"><span class="b">Database</span> in the top bar keeps a record of every card: <code>No</code>, <code>Serial Number</code>, <code>Name</code>, <code>Employee ID</code>, <code>Dept</code>, <code>Type</code>, <code>Status</code> and <code>date</code>, as in the Excel sheet.</p>
+<h2>Database: the Jumper log and the requests</h2>
+<p class="lead"><span class="b">Database</span> in the top bar shows two shared Excel workbooks: the <span class="b">Jumper log</span> (every tag, one row per serial: <code>No</code>, <code>Serial Number</code>, <code>Name</code>, <code>8ID</code>, <code>Dept</code>, <code>Type</code>, <code>Status</code>, <code>date</code>) and the <span class="b">Jumper request</span> workbook (the form responses, one row per request with its <code>Id</code>). The workbooks are the master copy. Card Studio keeps nothing of them itself, so several people can work in them from OneDrive, in Excel or in Card Studio, and anyone can correct a cell by hand in Excel.</p>
+<h3>Choosing the workbooks</h3>
+<p>The first time, <span class="b">Workbooks…</span> asks for the two files in this computer's OneDrive folder (each computer keeps its own paths). Card Studio finds the log's sheet by its <code>Serial Number</code> heading and the requests by their <code>Id</code> heading, and every column by its heading, never by its letter, so columns can be moved or added in Excel. A heading it needs but can't find is named under the list.</p>
+<h3>How it reads and writes</h3>
 <ul>
-<li><span class="b">No</span> and <span class="b">Serial Number</span> always run in one unbroken sequence: No is the row's place, and the serial follows from the first serial. After <code>JTA99</code> comes <code>JTB01</code> (the letter moves on, the number starts again at 01). You never type them.</li>
-<li>Type in the other cells, or double-click one. <span class="b">Dept</span>, <span class="b">Type</span> and <span class="b">Status</span> offer the values already used; type a new one to add it. <kbd>Ctrl</kbd>+<kbd>V</kbd> pastes cells copied from Excel; with several rows chosen, one copied value goes into that column of every chosen row. <kbd>Delete</kbd> empties the chosen cell of the chosen rows. Double-click a <span class="b">date</span> (or press <kbd>F4</kbd> on it) for a calendar; with several rows chosen, the day goes into all of them. The calendar's <span class="b">Today</span> picks today and <span class="b">Clear</span> empties the date. Every change is saved at once.</li>
-<li><span class="b">Add rows…</span> adds rows at the end, with the values they share (Name, Employee ID, Dept, Type, Status, date); their serials continue the sequence. Leave Name empty to type the names in after. Typing an Employee ID already in the database fills in that person's name and Dept.</li>
-<li>Several cards for one person, e.g. 10 Pin cards: <span class="b">Add rows…</span> with How many 10, the name, the Employee ID and Type Pin. The 10 rows get the next 10 serials (in an empty database JTA01 → JTA10) and stay chosen, so <span class="b">Print 10 cards</span> prints them, each with its own serial.</li>
-<li>Rows are never taken out of the middle, so the serials stay in sequence. A card no longer used keeps its row: set its Status to <code>Void</code>. <span class="b">Delete last rows</span> deletes only the last rows (for example rows added by mistake).</li>
+<li>The page reads the workbook file itself, and again whenever it changes (it looks every 15 seconds). While the workbook is open in Excel on this computer, it reads what Excel holds, including typing not saved yet.</li>
+<li>Changes go into the workbook <span class="b">through Excel</span>: the copy open in Excel, if there is one (with AutoSave, OneDrive merges them with other people's), else a hidden Excel that closes itself after a minute. Excel has to be installed to change a workbook; without it the page still shows them.</li>
+<li>Rows are found by their Serial Number (or request Id), never by their place, so sorting and filtering in Excel do no harm. A cell is changed only if it still holds what you saw: if someone changed it in Excel meanwhile, Card Studio says so and leaves their value. A serial on two rows, and formula cells, are never written.</li>
+<li>A change waiting for Excel shows in <span class="b">amber</span>. If Excel is busy (someone typing in a cell, a dialog open), the change waits, kept safe on this computer even if Card Studio closes, and goes in by itself within a minute.</li>
+<li>If the file can't be read for a moment (being saved or synced), the last list read stays on screen, with a note saying when it was read.</li>
 </ul>
-<h3>Finding rows</h3>
-<p>Type in <span class="b">Search all columns</span> (<kbd>Ctrl</kbd>+<kbd>F</kbd>), or filter by <span class="b">Name</span>, <span class="b">Employee ID</span> or <span class="b">Serial</span> (the part you type), by <span class="b">Dept</span>, <span class="b">Type</span> or <span class="b">Status</span>, and by <span class="b">date from</span> and <span class="b">to</span> (click either for a calendar, or type a date). Filters together show only the rows that match them all; filtered rows keep their own No and serial. <span class="b">Clear filter</span> shows every row again.</p>
-<h3>Import and export</h3>
+<h3>The Jumper log</h3>
 <ul>
-<li><span class="b">Import…</span> reads an Excel sheet (<code>.xlsx</code>) whose first row is exactly the eight headers in this order; if one is different, Card Studio says which column. The imported rows replace the rows here, and a backup is kept first in <code>Card Studio Data\Database\Backups</code>.</li>
-<li>The same value in other letter case becomes one spelling (the most used), e.g. <code>service</code> becomes <code>Service</code>. Dates are read as dates.</li>
-<li>When the serials in the sheet jump (e.g. <code>JTA05 → JTQ62</code>), you choose: every card keeps its serial and empty rows fill the missing serials, or the rows are renumbered in order.</li>
-<li><span class="b">Export…</span> saves the rows as an Excel sheet laid out as the original: the sheet <code>Database</code>, the same headers and column widths, the header row frozen with filter buttons, everything centred and the date as a short date. With a filter on, you choose to export the rows shown or all rows. Excel doesn't need to be installed.</li>
+<li>Type in a cell, or double-click it; <span class="b">Dept</span>, <span class="b">Type</span> and <span class="b">Status</span> offer the values already in the column. <kbd>Ctrl</kbd>+<kbd>V</kbd> pastes cells copied from Excel; with several rows chosen, one copied value goes into that column of every chosen row. <kbd>Delete</kbd> empties the chosen cell of the chosen rows. Double-click a <span class="b">date</span> (or press <kbd>F4</kbd> on it) for a calendar. <code>No</code> and <code>Serial Number</code> are changed only in Excel.</li>
+<li><span class="b">Add rows…</span> adds tags at the end of the log for walk-in jobs: how many, the person, their 8ID, Dept and Type. They get the next serials, <code>tag created</code> as their Status and No numbered on from the last row. Typing an 8ID already in the log fills in the name and Dept.</li>
+<li>The <span class="b">next serial</span> follows the log's newest series: after <code>JTR53</code> comes <code>JTR54</code>, after <code>JTR99</code> comes <code>JTS01</code>. A serial already in the log is skipped, and if another computer took the same serial a moment before, the rows go on the next free ones.</li>
+<li>To find rows, type in <span class="b">Search all columns</span> (<kbd>Ctrl</kbd>+<kbd>F</kbd>), or filter by Name, 8ID or Serial, by Dept, Type or Status, and by date from and to. <span class="b">Clear filter</span> shows every row again.</li>
 </ul>
-<h3>Printing cards from the database</h3>
-<p>Choose rows (click, <kbd>Shift</kbd>+click, <kbd>Ctrl</kbd>+click) and <span class="b">Print these cards</span>. The print dialog opens with those rows as its <a href="#merge">data merge</a> spreadsheet, so <code>{{Name}}</code>, <code>{{Employee ID}}</code>, <code>{{Serial Number}}</code> and the other columns fill the design. A card-number item (such as the Jumper Tag's <span class="b">Serial number</span>) shows each row's Serial Number too, and the print dialog's own card number is left alone. When the printer is done, "which cards printed correctly?" lists the cards by serial and name. The rows that print correctly are marked <code>issued</code>, dated today, and saved at once. Rows whose Status is <code>Void</code> are printed only after you confirm. <span class="b">History… → Print again</span> finds a run's cards by their serials among the rows you chose.</p>
-<p>The database is kept in <code>Card Studio Data\Database</code>, so it travels with the app.</p>
+<h3>Requests</h3>
+<ul>
+<li>The <span class="b">Requests</span> page (<kbd>Ctrl</kbd>+<kbd>Tab</kbd> switches pages) lists the requests not completed, newest first (<span class="b">All</span> shows every one), with who they are for, their jumpers (from the <code>… Quantity</code> columns), their serials and their status.</li>
+<li><span class="b">Make tags and print</span> adds a log row for each jumper the request asks for (its person, 8ID, department and jumper type, <code>tag created</code>), writes the serials into the request's <code>Serial Number</code> as a range (<code>JTR54–JTR56</code>), sets the request's Status to <code>tag created</code>, and opens the print dialog with those tags. You can change the first serial before they are made.</li>
+<li><span class="b">Print its tags</span> prints the tags a request already has again.</li>
+</ul>
+<h3>Printing tags</h3>
+<p>Choose rows of the log (click, <kbd>Shift</kbd>+click, <kbd>Ctrl</kbd>+click) and <span class="b">Print these cards</span>. The print dialog opens with those rows as its <a href="#merge">data merge</a> spreadsheet, so <code>{{Name}}</code>, <code>{{8ID}}</code> (also <code>{{Employee ID}}</code>), <code>{{Serial Number}}</code> and the other columns fill the design, and a card-number item shows each row's Serial Number; the print dialog's own card number is left alone. When the printer is done, "which cards printed correctly?" lists the cards by serial and name. The rows that printed correctly become <code>Issued</code> (spelled as the column already spells it), dated today, in the log. A request becomes <code>Completed</code> once every tag in its Serial Number is issued. Rows that are already issued, returned, lost and so on are printed only after you confirm; a row without a serial, or a serial on two rows, is not printed.</p>
+<h3>Check workbooks</h3>
+<p><span class="b">Check workbooks…</span> compares the two workbooks and lists what doesn't fit: a serial on two rows, a row without a serial, No out of sequence, a Status, Dept or Type spelled another way than the rest of its column, a request Id on two rows, a request serial that isn't in the log, a request whose quantities and serials differ, and a request whose tags are all issued but isn't Completed yet. The ones Card Studio can correct are ticked: <span class="b">Fix the ticked ones</span> writes them into the workbook (by the same rules, so a cell changed meanwhile is left alone). The rest are for a person to correct in Excel. <span class="b">Open in Excel</span> opens the workbook of the page you are on.</p>
 </section>
 
 <section id="history">
@@ -361,7 +369,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <li><span class="b">Save project</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) saves the design to a file you choose: as a backup, or to take it to another computer. <span class="b">Open</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>) loads one. A project file contains its pictures and fonts.</li>
 <li><span class="b">New</span> starts a blank card. Undo brings the previous design back, and so does <a href="#versions">Versions</a>.</li>
 </ul>
-<p>To move Card Studio to another computer, copy <span class="b">CardStudio.exe</span> together with its <code>Card Studio Data</code> folder (it also holds the <a href="#database">card database</a>). Designs stay on your computer: nothing is uploaded.</p>
+<p>To move Card Studio to another computer, copy <span class="b">CardStudio.exe</span> together with its <code>Card Studio Data</code> folder (the <a href="#database">Database</a> workbooks stay in OneDrive: choose them once on the new computer with <span class="b">Workbooks…</span>). Designs stay on your computer: nothing is uploaded.</p>
 </section>
 
 <section id="versions">
@@ -407,7 +415,7 @@ mark { background:var(--mark); color:inherit; border-radius:3px; }
 <h3>The back prints on a separate card</h3>
 <p>Card Studio turns on two-sided printing for <span class="b">Front and back</span>. Some card printer drivers keep it in their own settings instead: turn it on in the printer's <span class="b">Preferences…</span> as well, and check that <span class="b">Front and back</span> is chosen.</p>
 <h3>Card Studio closed while printing</h3>
-<p>Each run is noted before its first card goes out. If Card Studio closes during a run (a printer driver can take it down), the next start says so: the run goes into the <a href="#history">print history</a> as "unknown", and the next card number moves past it so no number is printed twice. Check the cards that came out and print any missing ones again from the history. Cards from the card database are not marked issued then: mark the ones that printed in the Database window.</p>
+<p>Each run is noted before its first card goes out. If Card Studio closes during a run (a printer driver can take it down), the next start says so: the run goes into the <a href="#history">print history</a> as "unknown", and the next card number moves past it so no number is printed twice. Check the cards that came out and print any missing ones again from the history. Tags from the Database are not marked Issued then: set the ones that printed to Issued in the Jumper log (in the Database window or in Excel).</p>
 <h3>Colours print paler than on screen</h3>
 <p>Use <span class="b">Vivid</span> or <span class="b">Extra vivid</span> under <span class="b">Colour</span> when printing. Dye-sublimation card printers always print somewhat paler than a screen.</p>
 <h3>A barcode doesn't scan</h3>

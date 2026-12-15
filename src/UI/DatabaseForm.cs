@@ -1,78 +1,113 @@
 using System.Globalization;
 using CardStudio.Model;
+using CardStudio.Model.Excel;
 using CardStudio.Render;
 
 namespace CardStudio.UI;
 
 /// <summary>
-/// The card database (<see cref="CardDatabase"/>): a table of every card with its serial, filters to find rows,
-/// Import and Export to the Excel sheet, Add rows, and Print these cards for the chosen rows (marked issued once
-/// they print correctly). No and Serial Number follow from the row's place, so they are never typed.
+/// The Database page over the two shared workbooks (<see cref="Jumpers"/>): the Jumper log (every tag with its serial
+/// number) and the Jumper requests. The workbooks are the master copy: the page reads them (through Excel while they
+/// are open on this PC), and every change goes into them through Excel, checked against what was on screen. Changes
+/// waiting for Excel show in amber. Print these cards prints chosen log rows; the ones that print correctly become
+/// "Issued" with today's date, and a request whose tags are all issued becomes "Completed".
 /// </summary>
 public class DatabaseForm : GlassForm
 {
-    public readonly CardDatabase Db;
+    readonly Settings settings;
+    readonly IBookWriter writer;
     readonly Action<IWin32Window, DataSource, Action<IReadOnlyList<int>>> print;
-    readonly SmoothGrid grid;
+    public JumperLog Log { get; private set; }
+    public JumperRequests Requests { get; private set; }
+    string logProblem, requestProblem;
+
+    readonly Segmented tabs;
+    readonly SmoothGrid grid, requestGrid;
     readonly Caption summary, status;
-    readonly TextBox search, name, employee, serial, from, to;
+    readonly TextBox search, name, employee, serial, from, to, requestSearch;
     readonly ChoiceBox dept, type, state;
-    readonly FlatButton clear, delete, printRows;
-    readonly System.Windows.Forms.Timer filterTimer = new() { Interval = 200 };
+    readonly Segmented requestShow;
+    readonly FlatButton clear, printRows, addRows, makeTags, printTags, workbooksButton;
+    readonly List<Control> logControls = new(), requestControls = new();
+    readonly System.Windows.Forms.Timer filterTimer = new() { Interval = 200 }, refreshTimer = new() { Interval = 15000 }, retryTimer = new() { Interval = 60000 };
     readonly ToolTip tips = new();
     List<int> shown = new();
-    bool filling;
+    List<XRow> shownRequests = new();
+    Dictionary<(string Key, string Column), string> overlay = new();
+    bool filling, loading, flushing, flushAgain;
     const string All = "All";
+
+    /// <summary>Tests: writes and reads happen at once on the calling thread.</summary>
+    public static bool RunNowForTests;
+    /// <summary>Opens the Workbooks dialog when no workbook is chosen yet (off in tests).</summary>
+    public static bool AskForWorkbooks = true;
+
+    public string LogPath => settings.ThisPc.LogBook ?? "";
+    public string RequestPath => settings.ThisPc.RequestBook ?? "";
 
     /// <param name="print">Opens the print dialog with rows to print; the callback gets the rows (0-based, in the
     /// rows given) that printed correctly, wherever they are in the run.</param>
-    public DatabaseForm(Action<IWin32Window, DataSource, Action<IReadOnlyList<int>>> print, CardDatabase db = null)
+    public DatabaseForm(Action<IWin32Window, DataSource, Action<IReadOnlyList<int>>> print, Settings settings, IBookWriter writer = null)
     {
         this.print = print;
-        Db = db ?? CardDatabase.Load();
+        this.settings = settings;
+        this.writer = writer ?? Jumpers.Writer;
         Text = "Database";
         Font = Theme.UiFont;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        // as wide as fits the screen (in 100 % pixels, before scaling): on a scaled display the filter bar takes two rows
         var area = Screen.PrimaryScreen.WorkingArea;
         ClientSize = new Size(Math.Min(1300, (int)((area.Width - 16) / Dpi.F)), Math.Min(680, (int)((area.Height - 48) / Dpi.F)));
         KeyPreview = true;
 
         Controls.Add(new Caption("CARD RECORDS", Theme.Eyebrow, Caption.Kind.Muted).At(24, 18));
         Controls.Add(new Caption("Database", Theme.Title).At(22, 32));
-        summary = new Caption("", Theme.UiFont, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, 68), Size = new Size(520, 20) };
+        tabs = new Segmented("Jumper log", "Requests") { Location = new Point(172, 36) };
+        tabs.Select(0);
+        tabs.Picked += i => ShowPage(i);
+        tips.SetToolTip(tabs.Buttons[0], "Every tag with its serial number (the Jumper log workbook)");
+        tips.SetToolTip(tabs.Buttons[1], "The jumper requests (the Jumper request workbook): make their tags and print them");
+        Controls.Add(tabs);
+        summary = new Caption("", Theme.UiFont, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, 72), Size = new Size(640, 20) };
         Controls.Add(summary);
 
         // the toolbar, right to left
         int x = ClientSize.Width - 24;
-        FlatButton Tool(string text, int width, string tip, Action click, bool primary = false)
+        FlatButton Tool(string text, int width, string tip, Action click, List<Control> page, bool primary = false)
         {
             x -= width;
             var b = new FlatButton(text) { Primary = primary, Quiet = false, Location = new Point(x, 34), Size = new Size(width, 32) };
             b.Click += (s, e) => click();
             tips.SetToolTip(b, tip);
             Controls.Add(b);
+            page?.Add(b);
             x -= 8;
             return b;
         }
-        printRows = Tool("Print these cards →", 168, "Print a card for each chosen row; rows that print correctly are marked issued, dated today", PrintChosen, primary: true);
+        int right = x;
+        printRows = Tool("Print these cards →", 168, "Print a card for each chosen row; the ones that print correctly become Issued, dated today", PrintChosen, logControls, primary: true);
         x -= 10;
-        delete = Tool("Delete last rows", 130, "Only the last rows can be deleted, so the serials stay in sequence. A card no longer used: set its Status to Void.", DeleteChosen);
-        Tool("Add rows…", 100, "Add rows at the end: their serials continue the sequence", AddRows);
+        addRows = Tool("Add rows…", 100, "Add tags at the end of the Jumper log on the next serials (status tag created)", AddRows, logControls);
+        x = right;
+        makeTags = Tool("Make tags and print →", 186, "Add the chosen request's tags to the Jumper log on the next serials, then print them", MakeTagsChosen, requestControls, primary: true);
         x -= 10;
-        Tool("Export…", 86, "Save the rows as an Excel sheet laid out as the original", Export);
-        Tool("Import…", 86, "Replace the rows with an Excel sheet (No, Serial Number, Name, Employee ID, Dept, Type, Status, date). A backup is kept.", Import);
+        printTags = Tool("Print its tags", 118, "Print the tags already made for the chosen request (its Serial Number)", PrintRequestTags, requestControls);
+        int left = Math.Min(printTags.Left, addRows.Left) - 18;
+        x = left;
+        Tool("Check workbooks…", 140, "Find serials on two rows, No out of sequence, spellings and requests whose tags are all issued; fix what can be fixed", CheckWorkbooks, null);
+        Tool("Open in Excel", 112, "Open the workbook shown here in Excel, to correct it by hand", OpenInExcel, null);
+        workbooksButton = Tool("Workbooks…", 104, "Choose the Jumper log and Jumper request workbooks (in your OneDrive folder) on this computer", ChooseWorkbooks, null);
 
-        // the filter bar
+        // the log's filter bar
         int y = 100, fx = 24;
         T Field<T>(string label, T box, int width) where T : Control
         {
             if (fx + width > ClientSize.Width - 24) { fx = 24; y += 48; }
-            Controls.Add(new Caption(label, Theme.Small, Caption.Kind.Muted).At(fx, y));
+            var cap = new Caption(label, Theme.Small, Caption.Kind.Muted).At(fx, y);
+            Controls.Add(cap); logControls.Add(cap);
             box.Location = new Point(fx, y + 17); box.Width = width;
-            Controls.Add(box);
+            Controls.Add(box); logControls.Add(box);
             fx += width + 10;
             return box;
         }
@@ -80,7 +115,7 @@ public class DatabaseForm : GlassForm
         ChoiceBox Pick() => new() { DropDownStyle = ComboBoxStyle.DropDownList };
         search = Field("Search all columns", Box("Type to search…"), 170);
         name = Field("Name contains", Box(), 140);
-        employee = Field("Employee ID contains", Box(), 120);
+        employee = Field("8ID contains", Box(), 120);
         serial = Field("Serial contains", Box(), 90);
         dept = Field("Dept", Pick(), 124);
         type = Field("Type", Pick(), 124);
@@ -90,58 +125,67 @@ public class DatabaseForm : GlassForm
         if (fx + 100 > ClientSize.Width - 24) { fx = 24; y += 48; }
         clear = new FlatButton("Clear filter") { Quiet = false, Location = new Point(fx, y + 15), Size = new Size(Math.Min(140, ClientSize.Width - 24 - fx), 28), Enabled = false };
         clear.Click += (s, e) => ClearFilter();
-        Controls.Add(clear);
+        Controls.Add(clear); logControls.Add(clear);
         foreach (var t in new[] { search, name, employee, serial, from, to }) t.TextChanged += (s, e) => { if (!filling) { filterTimer.Stop(); filterTimer.Start(); } };
         foreach (var c in new[] { dept, type, state }) c.SelectedIndexChanged += (s, e) => { if (!filling) ApplyFilter(); };
-        filterTimer.Tick += (s, e) => { filterTimer.Stop(); ApplyFilter(); };
-        DatePopup.Attach(from); DatePopup.Attach(to);   // a calendar opens on a click; typing a date works too
+        filterTimer.Tick += (s, e) => { filterTimer.Stop(); if (tabs.Value == 0) ApplyFilter(); else ApplyRequestFilter(); };
+        DatePopup.Attach(from); DatePopup.Attach(to);
         tips.SetToolTip(from, "Click for a calendar, or type a date"); tips.SetToolTip(to, "Click for a calendar, or type a date");
 
-        // the table
+        // the requests' filter bar
+        var rcap = new Caption("Search requests", Theme.Small, Caption.Kind.Muted).At(24, 100);
+        requestSearch = Box("Name, 8-ID, department, serial…");
+        requestSearch.Location = new Point(24, 117); requestSearch.Width = 260;
+        requestSearch.TextChanged += (s, e) => { if (!filling) { filterTimer.Stop(); filterTimer.Start(); } };
+        var scap = new Caption("Show", Theme.Small, Caption.Kind.Muted).At(300, 100);
+        requestShow = new Segmented("Not completed", "All") { Location = new Point(298, 114) };
+        requestShow.Select(0);
+        requestShow.Picked += i => ApplyRequestFilter();
+        Controls.AddRange(new Control[] { rcap, requestSearch, scap, requestShow });
+        requestControls.AddRange(new Control[] { rcap, requestSearch, scap, requestShow });
+
+        // the log's table
         int top = y + 56, foot = ClientSize.Height - 54;
         var card = new SurfaceCard { Location = new Point(18, top), Size = new Size(ClientSize.Width - 36, foot - top), Shadow = false, Radius = 12, Padding = new Padding(6, 6, 6, 10), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-        grid = new SmoothGrid
-        {
-            Dock = DockStyle.Fill, VirtualMode = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
-            AllowUserToOrderColumns = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = true,
-            EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing, ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText,
-            Font = Theme.UiFont, StandardTab = false,
-        };
-        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        grid = NewGrid();
         var weights = new[] { 50, 100, 220, 110, 130, 170, 150, 90 };
-        for (int c = 0; c < CardDatabase.Headers.Length; c++)
+        for (int c = 0; c < JumperLog.Fields.Length; c++)
         {
-            DataGridViewColumn col = c is 4 or 5 or 6
+            DataGridViewColumn col = c is JumperLog.Dept or JumperLog.Type or JumperLog.Status
                 ? new DataGridViewComboBoxColumn { DisplayStyle = DataGridViewComboBoxDisplayStyle.Nothing, FlatStyle = FlatStyle.Flat, AutoComplete = true }
                 : new DataGridViewTextBoxColumn();
-            col.HeaderText = CardDatabase.Headers[c];
-            col.Name = CardDatabase.Headers[c];
+            col.HeaderText = JumperLog.Fields[c];
+            col.Name = JumperLog.Fields[c];
             col.FillWeight = weights[c];
             col.SortMode = DataGridViewColumnSortMode.NotSortable;
-            col.ReadOnly = !CardDatabase.Editable(c);
-            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;   // centred, as in the sheet
+            col.ReadOnly = c < JumperLog.Name;
+            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
             grid.Columns.Add(col);
         }
+        grid.MultiSelect = true;
         grid.CellValueNeeded += (s, e) =>
         {
-            if (e.RowIndex < 0 || e.RowIndex >= shown.Count) return;
-            var v = Db.Cell(shown[e.RowIndex], e.ColumnIndex);
+            if (Log == null || e.RowIndex < 0 || e.RowIndex >= shown.Count) return;
+            var v = ShownValue(shown[e.RowIndex], e.ColumnIndex, out _);
             e.Value = v == "" && grid.Columns[e.ColumnIndex] is DataGridViewComboBoxColumn ? null : v;
+        };
+        grid.CellFormatting += (s, e) =>
+        {
+            if (Log == null || e.RowIndex < 0 || e.RowIndex >= shown.Count) return;
+            ShownValue(shown[e.RowIndex], e.ColumnIndex, out bool waiting);
+            if (waiting) { e.CellStyle.BackColor = Theme.Warn; e.CellStyle.ForeColor = Theme.WarnText; }
         };
         grid.CellValuePushed += (s, e) =>
         {
-            if (e.RowIndex < 0 || e.RowIndex >= shown.Count || !CardDatabase.Editable(e.ColumnIndex)) return;
-            int at = shown[e.RowIndex];
-            var before = Db.Cell(at, e.ColumnIndex);
-            Db.SetCell(at, e.ColumnIndex, e.Value as string ?? Convert.ToString(e.Value, CultureInfo.CurrentCulture));
-            if (Db.Cell(at, e.ColumnIndex) == before) return;
-            Changed($"Row {at + 1} changed.");
+            if (Log == null || e.RowIndex < 0 || e.RowIndex >= shown.Count || !Log.Editable(e.ColumnIndex)) return;
+            var text = e.Value as string ?? Convert.ToString(e.Value, CultureInfo.CurrentCulture) ?? "";
+            if (text.Trim() == ShownValue(shown[e.RowIndex], e.ColumnIndex, out _)) return;
+            Change(new List<int> { shown[e.RowIndex] }, e.ColumnIndex, text);
         };
+        grid.CellBeginEdit += (s, e) => { if (Log == null || !Log.Editable(e.ColumnIndex)) e.Cancel = true; };
         grid.EditingControlShowing += (s, e) =>
         {
-            // Dept, Type and Status: pick a value used before, or type a new one
             if (e.Control is ComboBox cb) { cb.DropDownStyle = ComboBoxStyle.DropDown; cb.AutoCompleteMode = AutoCompleteMode.SuggestAppend; cb.AutoCompleteSource = AutoCompleteSource.ListItems; }
             e.Control.BackColor = Theme.Input; e.Control.ForeColor = Theme.Text;
         };
@@ -153,53 +197,238 @@ public class DatabaseForm : GlassForm
                 if (grid.EditingControl is ComboBox cb) cb.Text = t.Trim();
             }
         };
-        grid.DataError += (s, e) => e.ThrowException = false;
         grid.CellDoubleClick += (s, e) =>
         {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0 || !CardDatabase.Editable(e.ColumnIndex)) return;
-            if (e.ColumnIndex == DateColumn) PickDate(e.RowIndex); else grid.BeginEdit(true);
+            if (Log == null || e.RowIndex < 0 || e.ColumnIndex < 0 || !Log.Editable(e.ColumnIndex)) return;
+            if (e.ColumnIndex == JumperLog.Date) PickDate(e.RowIndex); else grid.BeginEdit(true);
         };
         grid.SelectionChanged += (s, e) => UpdateButtons();
         grid.KeyDown += (s, e) =>
         {
             if (e.KeyData == (Keys.Control | Keys.V) && !grid.IsCurrentCellInEditMode) { Paste(); e.Handled = true; }
             else if (e.KeyData == Keys.Delete && !grid.IsCurrentCellInEditMode) { ClearCells(); e.Handled = true; }
-            else if (e.KeyData is Keys.F4 or (Keys.Alt | Keys.Down) && grid.CurrentCell?.ColumnIndex == DateColumn && !grid.IsCurrentCellInEditMode) { PickDate(grid.CurrentCell.RowIndex); e.Handled = true; }
+            else if (e.KeyData is Keys.F4 or (Keys.Alt | Keys.Down) && grid.CurrentCell?.ColumnIndex == JumperLog.Date && !grid.IsCurrentCellInEditMode) { PickDate(grid.CurrentCell.RowIndex); e.Handled = true; }
         };
         card.Controls.Add(grid);
-        Controls.Add(card);
+        Controls.Add(card); logControls.Add(card);
 
-        status = new Caption("No and Serial Number follow the row order. A card no longer used: set its Status to Void. Ctrl+V pastes cells copied from Excel; one value goes into every chosen row. Double-click a date for a calendar.",
-            Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, ClientSize.Height - 40), Size = new Size(1060, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+        // the requests' table
+        var rcard = new SurfaceCard { Location = new Point(18, 156), Size = new Size(ClientSize.Width - 36, foot - 156), Shadow = false, Radius = 12, Padding = new Padding(6, 6, 6, 10), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+        requestGrid = NewGrid();
+        requestGrid.MultiSelect = false;
+        requestGrid.ReadOnly = true;
+        foreach (var (h, w) in new[] { ("Id", 40), ("Date", 80), ("Requested for", 170), ("8-ID", 90), ("Department", 130), ("Request", 90), ("Jumpers", 170), ("Serial Number", 160), ("Status", 100) })
+        {
+            var col = new DataGridViewTextBoxColumn { HeaderText = h, Name = h, FillWeight = w, SortMode = DataGridViewColumnSortMode.NotSortable };
+            col.DefaultCellStyle.Alignment = h is "Requested for" or "Jumpers" or "Serial Number" ? DataGridViewContentAlignment.MiddleLeft : DataGridViewContentAlignment.MiddleCenter;
+            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            requestGrid.Columns.Add(col);
+        }
+        requestGrid.CellValueNeeded += (s, e) =>
+        {
+            if (Requests == null || e.RowIndex < 0 || e.RowIndex >= shownRequests.Count) return;
+            e.Value = RequestCell(shownRequests[e.RowIndex], e.ColumnIndex);
+        };
+        requestGrid.CellFormatting += (s, e) =>
+        {
+            if (Requests == null || e.RowIndex < 0 || e.RowIndex >= shownRequests.Count) return;
+            if (RequestWaiting(shownRequests[e.RowIndex], e.ColumnIndex)) { e.CellStyle.BackColor = Theme.Warn; e.CellStyle.ForeColor = Theme.WarnText; }
+        };
+        requestGrid.SelectionChanged += (s, e) => UpdateButtons();
+        requestGrid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) MakeTagsChosen(); };
+        rcard.Controls.Add(requestGrid);
+        Controls.Add(rcard); requestControls.Add(rcard);
+
+        status = new Caption("", Theme.Small, Caption.Kind.Muted) { AutoSize = false, AutoEllipsis = true, Location = new Point(24, ClientSize.Height - 40), Size = new Size(1060, 20), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         Controls.Add(status);
         var close = new FlatButton("Close") { Quiet = false, Size = new Size(96, 32), Location = new Point(ClientSize.Width - 120, ClientSize.Height - 46), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
         close.Click += (s, e) => Close();
         Controls.Add(close);
 
+        refreshTimer.Tick += (s, e) => CheckForChanges();
+        retryTimer.Tick += (s, e) => { if (Pending.Load().Count > 0) FlushAsync(); };
+
         Dpi.ScaleForm(this);
-        grid.RowTemplate.Height = Dpi.S(26);
-        grid.ColumnHeadersHeight = Dpi.S(32);
+        grid.RowTemplate.Height = requestGrid.RowTemplate.Height = Dpi.S(26);
+        grid.ColumnHeadersHeight = requestGrid.ColumnHeadersHeight = Dpi.S(32);
         Theme.Apply(this);
-        Refill();
+        ShowPage(0);
+        Reload(background: !RunNowForTests);
+    }
+
+    static SmoothGrid NewGrid()
+    {
+        var g = new SmoothGrid
+        {
+            Dock = DockStyle.Fill, VirtualMode = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
+            AllowUserToOrderColumns = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing, ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableWithoutHeaderText,
+            Font = Theme.UiFont, StandardTab = false,
+        };
+        g.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        g.DataError += (s, e) => e.ThrowException = false;
+        return g;
     }
 
     public override string HelpTopic => "database";
 
-    /// <summary>The rows the table shows (tests).</summary>
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        refreshTimer.Start(); retryTimer.Start();
+        if (AskForWorkbooks && (LogPath == "" || RequestPath == "")) BeginInvoke(new Action(ChooseWorkbooks));
+        else if (Pending.Load().Count > 0) FlushAsync();
+    }
+
+    /// <summary>The rows the log table shows (tests).</summary>
     public int ShownCount => shown.Count;
+    public int ShownRequestCount => shownRequests.Count;
+    public int Page => tabs.Value;
 
-    // ── Showing the rows ──
+    public void ShowPage(int page)
+    {
+        tabs.Select(page);
+        SuspendLayout();
+        foreach (var c in logControls) c.Visible = page == 0;
+        foreach (var c in requestControls) c.Visible = page == 1;
+        ResumeLayout();
+        UpdateSummary();
+        UpdateButtons();
+    }
 
-    /// <summary>Rebuilds the drop-downs from the values in use and shows the rows the filter lets through.</summary>
+    // ── Reading the workbooks ──
+
+    /// <summary>Reads both workbooks (in the background unless <paramref name="background"/> is false). A failed read
+    /// keeps the last good list and says so under it.</summary>
+    public void Reload(bool background = true)
+    {
+        if (loading && background) return;
+        string logPath = LogPath, requestPath = RequestPath;
+        (JumperLog, string, JumperRequests, string) Read()
+        {
+            JumperLog l = null; JumperRequests r = null; string lp = null, rp = null;
+            if (logPath != "") try { l = JumperLog.Load(logPath, writer); } catch (Exception ex) { lp = Problem(ex, logPath); }
+            if (requestPath != "") try { r = JumperRequests.Load(requestPath, writer); } catch (Exception ex) { rp = Problem(ex, requestPath); }
+            return (l, lp, r, rp);
+        }
+        if (!background) { Apply(Read()); return; }
+        loading = true;
+        Say("Reading the workbooks…");
+        Task.Run(Read).ContinueWith(t =>
+        {
+            if (IsDisposed) return;
+            BeginInvoke(new Action(() => { loading = false; if (t.Exception == null) Apply(t.Result); }));
+        });
+    }
+
+    static string Problem(Exception ex, string path) => ex switch
+    {
+        UserError u => u.Message,
+        FileNotFoundException => $"{Path.GetFileName(path)} is not there (is OneDrive still syncing it?).",
+        DirectoryNotFoundException => $"The folder of {Path.GetFileName(path)} is not there on this computer.",
+        IOException => $"{Path.GetFileName(path)} can't be read just now: {ex.Message}",
+        _ => $"{Path.GetFileName(path)} can't be read: {ex.Message}",
+    };
+
+    void Apply((JumperLog Log, string LogProblem, JumperRequests Requests, string RequestProblem) read)
+    {
+        // keep the selection by serial
+        var chosenKeys = Log == null ? new HashSet<string>() : Chosen().Select(i => Log.Rows[i].Key).ToHashSet();
+        string currentKey = Log != null && grid.CurrentCell != null && grid.CurrentCell.RowIndex < shown.Count ? Log.Rows[shown[grid.CurrentCell.RowIndex]].Key : null;
+        string chosenRequest = ChosenRequest()?.Key;
+
+        if (read.Log != null) Log = read.Log;
+        else if (LogPath == "") Log = null;
+        logProblem = read.LogProblem;
+        if (read.Requests != null) Requests = read.Requests;
+        else if (RequestPath == "") Requests = null;
+        requestProblem = read.RequestProblem;
+        RefreshOverlay();
+
+        if (Log != null)
+            for (int f = 0; f < JumperLog.Fields.Length; f++) grid.Columns[f].HeaderText = Log.Heading(f);
+        Refill();
+        if (Log != null && chosenKeys.Count > 0)
+        {
+            int at = currentKey == null ? -1 : shown.FindIndex(i => Log.Rows[i].Key == currentKey);
+            if (at >= 0) grid.CurrentCell = grid.Rows[at].Cells[Math.Max(0, grid.CurrentCell?.ColumnIndex ?? 0)];
+            grid.ClearSelection();
+            for (int r = 0; r < shown.Count; r++) if (chosenKeys.Contains(Log.Rows[shown[r]].Key)) grid.Rows[r].Selected = true;
+        }
+        ApplyRequestFilter(chosenRequest);
+        var problems = new[] { logProblem, requestProblem }.Where(p => p != null).ToList();
+        if (problems.Count > 0)
+            Say((Log != null || Requests != null ? $"Showing the lists read at {(Log?.Book.ReadAt ?? Requests.Book.ReadAt):HH:mm:ss}. " : "") + string.Join(" ", problems), true);
+        else if (!flushing && status.ForeColor != Theme.Danger) Say(Hint());
+    }
+
+    string Hint() => tabs.Value == 0
+        ? "The workbook is the master copy: changes here go into it through Excel (amber until it has them). Ctrl+V pastes cells; Delete clears; double-click a date for a calendar."
+        : "Choose a request, then Make tags and print: its tags go into the Jumper log on the next serials and the request becomes tag created.";
+
+    /// <summary>Every 15 s: reads again when a workbook changed on disk, or (open in Excel here) when Excel's values did.</summary>
+    void CheckForChanges()
+    {
+        if (loading || grid.IsCurrentCellInEditMode || OwnedForms.Any(f => f.Visible) || DatePopup.OpenForTests != null) return;
+        bool Changed(XBook b, string path)
+        {
+            if (b == null || path == "") return path != "";
+            var fi = new FileInfo(path);
+            return !fi.Exists || fi.LastWriteTimeUtc != b.Stamp || fi.Length != b.Size || b.Live || System.Diagnostics.Process.GetProcessesByName("EXCEL").Length > 0;
+        }
+        if (Changed(Log?.Book, LogPath) || Changed(Requests?.Book, RequestPath))
+        {
+            var before = (Log?.Book.Fingerprint(), Requests?.Book.Fingerprint());
+            string logPath = LogPath, requestPath = RequestPath;
+            loading = true;
+            Task.Run(() =>
+            {
+                JumperLog l = null; JumperRequests r = null; string lp = null, rp = null;
+                if (logPath != "") try { l = JumperLog.Load(logPath, writer); } catch (Exception ex) { lp = Problem(ex, logPath); }
+                if (requestPath != "") try { r = JumperRequests.Load(requestPath, writer); } catch (Exception ex) { rp = Problem(ex, requestPath); }
+                return (l, lp, r, rp);
+            }).ContinueWith(t =>
+            {
+                if (IsDisposed) return;
+                BeginInvoke(new Action(() =>
+                {
+                    loading = false;
+                    if (t.Exception != null) return;
+                    var (l, lp, r, rp) = t.Result;
+                    if ((l?.Book.Fingerprint(), r?.Book.Fingerprint()) != before || lp != logProblem || rp != requestProblem) Apply(t.Result);
+                }));
+            });
+        }
+    }
+
+    void RefreshOverlay()
+    {
+        overlay = new();
+        foreach (var p in Pending.Load())
+            if (string.Equals(p.Path, LogPath, StringComparison.OrdinalIgnoreCase) || string.Equals(p.Path, RequestPath, StringComparison.OrdinalIgnoreCase))
+                overlay[(Cells.KeyOf(p.Key) + "|" + p.Path.ToLowerInvariant(), Cells.Heading(p.Column).ToLowerInvariant())] = p.IsDate && p.Typed is DateTime d ? d.ToShortDateString() : p.Value;
+    }
+
+    string ShownValue(int i, int field, out bool waiting)
+    {
+        waiting = false;
+        if (Log == null || i >= Log.Count) return "";
+        if (overlay.Count > 0 && overlay.TryGetValue((Log.Rows[i].Key + "|" + LogPath.ToLowerInvariant(), Cells.Heading(Log.Heading(field)).ToLowerInvariant()), out var v)) { waiting = true; return v; }
+        return Log.Cell(i, field);
+    }
+
+    // ── The log table ──
+
     void Refill()
     {
         filling = true;
-        foreach (var (box, column) in new[] { (dept, 4), (type, 5), (state, 6) })
+        foreach (var (box, field) in new[] { (dept, JumperLog.Dept), (type, JumperLog.Type), (state, JumperLog.Status) })
         {
             var chosen = box.SelectedIndex > 0 ? (string)box.SelectedItem : null;
             box.Items.Clear();
             box.Items.Add(All);
-            foreach (var v in Db.Choices(column)) box.Items.Add(v);
+            if (Log != null) foreach (var v in Log.Choices(field)) box.Items.Add(v);
             int again = chosen == null ? 0 : box.Items.Cast<string>().ToList().FindIndex(v => string.Equals(v, chosen, StringComparison.CurrentCultureIgnoreCase));
             box.SelectedIndex = Math.Max(0, again);
         }
@@ -208,33 +437,31 @@ public class DatabaseForm : GlassForm
         ApplyFilter();
     }
 
-    /// <summary>Every value used in Dept, Type and Status, so the table's drop-downs can show them.</summary>
     void RefreshChoices()
     {
-        if (grid.IsCurrentCellInEditMode) return;
-        foreach (var column in new[] { 4, 5, 6 })
+        if (grid.IsCurrentCellInEditMode || Log == null) return;
+        foreach (var field in new[] { JumperLog.Dept, JumperLog.Type, JumperLog.Status })
         {
-            var col = (DataGridViewComboBoxColumn)grid.Columns[column];
+            var col = (DataGridViewComboBoxColumn)grid.Columns[field];
             var values = new SortedSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < Db.Rows.Count; i++) { var v = Db.Cell(i, column); if (v != "") values.Add(v); }
-            foreach (var v in new[] { "Void" }.Where(v => column == 6 && !values.Any(x => string.Equals(x, v, StringComparison.OrdinalIgnoreCase)))) values.Add(v);
+            for (int i = 0; i < Log.Count; i++) { var v = ShownValue(i, field, out _); if (v != "") values.Add(v); }
             col.Items.Clear();
             foreach (var v in values.OrderBy(v => v, StringComparer.CurrentCultureIgnoreCase)) col.Items.Add(v);
         }
     }
 
-    CardDatabase.Filter CurrentFilter()
+    JumperLog.Filter CurrentFilter()
     {
         string Pick(ChoiceBox b) => b.SelectedIndex > 0 ? (string)b.SelectedItem : null;
         DateTime? Day(TextBox t)
         {
             var text = t.Text.Trim();
             if (text == "") { t.ForeColor = Theme.Text; return null; }
-            var d = CardDatabase.DateOf(CardDatabase.ParseDate(text));
+            var d = DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out var x) ? x.Date : (DateTime?)null;
             t.ForeColor = d == null ? Theme.Danger : Theme.Text;
             return d;
         }
-        return new CardDatabase.Filter
+        return new JumperLog.Filter
         {
             Search = search.Text, Name = name.Text, EmployeeId = employee.Text, Serial = serial.Text,
             Dept = Pick(dept), Type = Pick(type), Status = Pick(state), From = Day(from), To = Day(to),
@@ -246,18 +473,36 @@ public class DatabaseForm : GlassForm
         if (grid.IsCurrentCellInEditMode) grid.EndEdit();
         var f = CurrentFilter();
         int keep = grid.CurrentCell != null && grid.CurrentCell.RowIndex < shown.Count ? shown[grid.CurrentCell.RowIndex] : -1;
-        shown = Db.Shown(f);
+        shown = Log?.Shown(f) ?? new List<int>();
         grid.RowCount = 0;
         grid.RowCount = shown.Count;
         grid.ClearSelection();
         int at = shown.IndexOf(keep);
         if (at >= 0) { grid.CurrentCell = grid.Rows[at].Cells[Math.Max(0, grid.CurrentCell?.ColumnIndex ?? 0)]; grid.Rows[at].Selected = true; }
         clear.Enabled = !f.IsEmpty;
-        var next = Db.SerialAt(Db.Rows.Count);
-        summary.Text = Db.Rows.Count == 0 ? $"No rows yet. Import your sheet, or Add rows (the first serial is {Db.FirstSerial})."
-            : f.IsEmpty ? $"{Db.Rows.Count:N0} row{(Db.Rows.Count == 1 ? "" : "s")} · {Db.FirstSerial} → {Db.SerialAt(Db.Rows.Count - 1)} · next serial {next}"
-            : $"{Db.Rows.Count:N0} rows · {shown.Count:N0} shown · next serial {next}";
+        UpdateSummary();
         UpdateButtons();
+    }
+
+    void UpdateSummary()
+    {
+        if (tabs.Value == 0)
+        {
+            if (LogPath == "") { summary.Text = "Choose the Jumper log workbook: Workbooks…"; return; }
+            if (Log == null) { summary.Text = logProblem ?? "Reading the Jumper log…"; return; }
+            var f = CurrentFilter();
+            var next = Log.NextSerials(1).FirstOrDefault() ?? "";
+            var where = $"{Path.GetFileName(LogPath)}{(Log.Live ? " (as open in Excel)" : "")}";
+            var dups = Log.Sheet.Duplicates.Count > 0 ? $" · on two rows: {string.Join(", ", Log.Sheet.Duplicates.Take(3))}" : "";
+            summary.Text = f.IsEmpty ? $"{Log.Count:N0} tags in {where} · next serial {next}{dups}" : $"{Log.Count:N0} tags · {shown.Count:N0} shown · next serial {next}{dups}";
+        }
+        else
+        {
+            if (RequestPath == "") { summary.Text = "Choose the Jumper request workbook: Workbooks…"; return; }
+            if (Requests == null) { summary.Text = requestProblem ?? "Reading the requests…"; return; }
+            int open = Requests.Rows.Count(r => !Requests.IsDone(r));
+            summary.Text = $"{Requests.Rows.Count:N0} requests in {Path.GetFileName(RequestPath)}{(Requests.Live ? " (as open in Excel)" : "")} · {open:N0} not completed";
+        }
     }
 
     public void ClearFilter()
@@ -270,7 +515,7 @@ public class DatabaseForm : GlassForm
         ApplyFilter();
     }
 
-    /// <summary>Sets the filter fields (tests): Dept, Type and Status by value, the rest as typed.</summary>
+    /// <summary>Sets the filter fields (tests).</summary>
     public void SetFilterForTests(string searchText = "", string deptValue = null, string statusValue = null, string fromDate = "", string toDate = "")
     {
         filling = true;
@@ -281,10 +526,9 @@ public class DatabaseForm : GlassForm
         ApplyFilter();
     }
 
-    /// <summary>The chosen rows' positions in the database, in order.</summary>
+    /// <summary>The chosen log rows (their place in the log), in order.</summary>
     List<int> Chosen() => grid.SelectedRows.Cast<DataGridViewRow>().Select(r => r.Index).Where(i => i >= 0 && i < shown.Count).Select(i => shown[i]).OrderBy(i => i).ToList();
 
-    /// <summary>Chooses rows by their position in the database (tests).</summary>
     public void ChooseForTests(IEnumerable<int> positions)
     {
         grid.ClearSelection();
@@ -295,15 +539,13 @@ public class DatabaseForm : GlassForm
     {
         var chosen = Chosen();
         printRows.Enabled = chosen.Count > 0;
-        printRows.Text = chosen.Count > 1 ? $"Print {chosen.Count} cards →" : "Print this card →";
-        if (chosen.Count == 0) printRows.Text = "Print these cards →";
-        delete.Enabled = Db.Rows.Count > 0;
-    }
-
-    void Changed(string note)
-    {
-        try { Db.Save(); Say(note); }
-        catch (Exception ex) { Say("The database could not be saved: " + ex.Message, true); }
+        printRows.Text = chosen.Count > 1 ? $"Print {chosen.Count} cards →" : chosen.Count == 1 ? "Print this card →" : "Print these cards →";
+        addRows.Enabled = Log != null;
+        var r = ChosenRequest();
+        makeTags.Enabled = r != null && Log != null;
+        printTags.Enabled = r != null && Log != null && SerialList.Parse(Requests.SerialText(r)).Any(s => Log.Find(s) >= 0);
+        workbooksButton.Primary = LogPath == "" || RequestPath == "";
+        workbooksButton.Invalidate();
     }
 
     void Say(string text, bool problem = false)
@@ -312,20 +554,66 @@ public class DatabaseForm : GlassForm
         status.ForeColor = problem ? Theme.Danger : Theme.Muted;
     }
 
-    // ── Editing ──
+    // ── Changing cells: queued, shown in amber, written through Excel ──
 
-    /// <summary>Pastes cells copied from Excel (tab between columns, a line per row) from the current cell on. No and
-    /// Serial Number are skipped; rows past the end aren't added (Add rows first).</summary>
+    /// <summary>Puts a value into a column of these log rows. Public for tests.</summary>
+    public void Change(List<int> rows, int field, string text)
+    {
+        if (Log == null || !Log.Editable(field) || rows.Count == 0) return;
+        text = (text ?? "").Trim();
+        object value = text;
+        if (field == JumperLog.Date && text != "")
+            value = DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out var d) ? d.Date : text;
+        var items = new List<Pending.Item>();
+        foreach (var i in rows)
+        {
+            if (i < 0 || i >= Log.Count || Log.Rows[i].Key == "") continue;
+            items.Add(Pending.Make(Log.Path, Log.Sheet, Log.Heading(JumperLog.Serial), Log.SerialAt(i), Log.Heading(field), Log.Raw(i, field), value));
+        }
+        if (items.Count == 0) return;
+        Pending.Add(items);
+        RefreshOverlay();
+        RefreshChoices();
+        grid.Invalidate();
+        Say($"{Log.Heading(field)} {(text == "" ? "cleared" : "changed")} on {items.Count} row{(items.Count == 1 ? "" : "s")}: writing to {Path.GetFileName(Log.Path)}…");
+        FlushAsync();
+    }
+
+    /// <summary>Writes the waiting changes through Excel in the background, then reads the workbooks again.</summary>
+    public void FlushAsync()
+    {
+        if (flushing) { flushAgain = true; return; }
+        flushing = true;
+        void Done(Pending.Result r)
+        {
+            flushing = false;
+            RefreshOverlay();
+            if (r != null)
+            {
+                var text = Pending.Describe(r);
+                if (r.Problems.Count > 0) Say(text, true);
+                else if (r.Written > 0) Say($"{r.Written} change{(r.Written == 1 ? "" : "s")} written to the workbook{(r.Note != null ? ". " + r.Note : ".")}");
+            }
+            Reload(background: !RunNowForTests);
+            if (flushAgain) { flushAgain = false; FlushAsync(); }
+        }
+        if (RunNowForTests) { Done(Pending.Flush(writer)); return; }
+        Task.Run(() => Pending.Flush(writer)).ContinueWith(t =>
+        {
+            if (IsDisposed) return;
+            BeginInvoke(new Action(() => Done(t.Exception == null ? t.Result : new Pending.Result { Problems = { t.Exception.InnerException?.Message ?? "The workbook could not be written." } })));
+        });
+    }
+
     void Paste()
     {
-        if (grid.CurrentCell == null || !Clipboard.ContainsText()) return;
+        if (Log == null || grid.CurrentCell == null || !Clipboard.ContainsText()) return;
         var lines = Clipboard.GetText().Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
         int row = grid.CurrentCell.RowIndex, col0 = grid.CurrentCell.ColumnIndex, changed = 0;
         var chosen = Chosen();
         if (lines.Length == 1 && !lines[0].Contains('\t') && chosen.Count > 1)
         {
-            // one value with several rows chosen: it goes into that column of every chosen row
-            if (!CardDatabase.Editable(col0)) { Say("Nothing was pasted: No and Serial Number can't be changed.", true); return; }
+            if (!Log.Editable(col0)) { Say("Nothing was pasted: No and Serial Number are changed in Excel.", true); return; }
             PasteInto(chosen, col0, lines[0]);
             return;
         }
@@ -336,151 +624,204 @@ public class DatabaseForm : GlassForm
             for (int k = 0; k < cells.Length; k++)
             {
                 int col = col0 + k;
-                if (col >= CardDatabase.Headers.Length) break;
-                if (!CardDatabase.Editable(col)) continue;
-                Db.SetCell(shown[row], col, cells[k]);
+                if (col >= JumperLog.Fields.Length) break;
+                if (!Log.Editable(col) || cells[k].Trim() == ShownValue(shown[row], col, out _)) continue;
+                Change(new List<int> { shown[row] }, col, cells[k]);
                 changed++;
             }
             row++;
         }
-        if (changed == 0) { Say("Nothing was pasted: No and Serial Number can't be changed.", true); return; }
-        RefreshChoices();
-        grid.Invalidate();
-        Changed($"{changed} cell{(changed == 1 ? "" : "s")} pasted.");
+        if (changed == 0) Say("Nothing was pasted (No and Serial Number are changed in Excel).", true);
     }
 
-    /// <summary>Puts one value into a column of these rows (Ctrl+V with several rows chosen). Public for tests.</summary>
-    public void PasteInto(List<int> rows, int column, string value)
-    {
-        foreach (var i in rows) Db.SetCell(i, column, value);
-        RefreshChoices();
-        grid.Invalidate();
-        Changed($"{CardDatabase.Headers[column]} pasted into {rows.Count} row{(rows.Count == 1 ? "" : "s")}.");
-    }
+    public void PasteInto(List<int> rows, int field, string value) => Change(rows, field, value);
 
-    const int DateColumn = 7;
-
-    /// <summary>A calendar under a row's date cell; the day chosen goes into every chosen row that includes it (or
-    /// that row alone). Public for tests.</summary>
     public void PickDate(int shownRow)
     {
-        if (shownRow < 0 || shownRow >= shown.Count) return;
+        if (Log == null || shownRow < 0 || shownRow >= shown.Count) return;
         int at = shown[shownRow];
         var rows = Chosen();
         if (!rows.Contains(at)) rows = new List<int> { at };
-        var cell = grid.GetCellDisplayRectangle(DateColumn, shownRow, false);
-        DatePopup.Show(grid, CardDatabase.DateOf(Db.Rows[at].Date), day =>
-        {
-            foreach (var i in rows) Db.SetCell(i, DateColumn, day?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "");
-            grid.Invalidate();
-            Changed(rows.Count == 1 ? $"Row {at + 1}: date {(day == null ? "cleared" : "set to " + day.Value.ToShortDateString())}."
-                : $"Date {(day == null ? "cleared" : "set to " + day.Value.ToShortDateString())} on {rows.Count} rows.");
-        }, cell);
+        var cell = grid.GetCellDisplayRectangle(JumperLog.Date, shownRow, false);
+        DatePopup.Show(grid, JumperLog.DateOf(Log.Raw(at, JumperLog.Date)), day => Change(rows, JumperLog.Date, day?.ToShortDateString() ?? ""), cell);
     }
 
-    /// <summary>Delete clears the chosen cell (in an editable column) of the chosen rows.</summary>
     void ClearCells()
     {
-        if (grid.CurrentCell == null || !CardDatabase.Editable(grid.CurrentCell.ColumnIndex)) return;
-        int col = grid.CurrentCell.ColumnIndex;
-        var rows = Chosen();
-        foreach (var i in rows) Db.SetCell(i, col, "");
-        grid.Invalidate();
-        Changed($"{CardDatabase.Headers[col]} cleared on {rows.Count} row{(rows.Count == 1 ? "" : "s")}.");
+        if (Log == null || grid.CurrentCell == null || !Log.Editable(grid.CurrentCell.ColumnIndex)) return;
+        Change(Chosen(), grid.CurrentCell.ColumnIndex, "");
     }
+
+    // ── Adding tags ──
 
     void AddRows()
     {
-        using var f = new AddRowsForm(Db);
+        if (Log == null) return;
+        using var f = new AddRowsForm(Log);
         if (f.ShowDialog(this) != DialogResult.OK) return;
-        if (Db.Rows.Count == 0) Db.FirstSerial = f.FirstSerial;
-        int first = Db.Add(f.Count, f.Template);
-        ClearFilter();
-        Refill();
-        grid.ClearSelection();
-        for (int i = first; i < Db.Rows.Count; i++) grid.Rows[i].Selected = true;
-        grid.CurrentCell = grid.Rows[first].Cells[2];
-        grid.FirstDisplayedScrollingRowIndex = Math.Max(0, first - 2);
-        Changed($"{f.Count} row{(f.Count == 1 ? "" : "s")} added: {Db.SerialAt(first)}{(f.Count > 1 ? " → " + Db.SerialAt(Db.Rows.Count - 1) : "")}{(f.Template.Name == "" ? ". Type the names in." : $" for {f.Template.Name}. They are chosen: Print {(f.Count == 1 ? "this card" : $"{f.Count} cards")} prints them.")}");
+        var rows = Enumerable.Repeat(new JumperWork.NewRow(f.PersonName, f.PersonId, f.Dept, f.Type), f.Count).ToList();
+        Run($"Adding {rows.Count} tag{(rows.Count == 1 ? "" : "s")} to {Path.GetFileName(LogPath)}…", () =>
+        {
+            var serials = JumperWork.AddRows(LogPath, rows, f.FirstSerial, writer, out var note);
+            return (serials, note);
+        }, result =>
+        {
+            Reload(background: false);
+            ChooseSerials(result.serials);
+            Say($"{result.serials.Count} tag{(result.serials.Count == 1 ? "" : "s")} added: {SerialList.Format(result.serials)}. They are chosen: Print prints them.{(result.note != null ? " " + result.note : "")}");
+        });
     }
 
-    void DeleteChosen()
+    /// <summary>Runs work that writes a workbook away from the screen (buttons off meanwhile), then <paramref name="done"/>.</summary>
+    void Run<T>(string doing, Func<T> work, Action<T> done)
     {
-        var chosen = Chosen();
-        if (chosen.Count == 0 || !Db.AreLast(chosen))
+        Say(doing);
+        UseWaitCursor = true;
+        foreach (var b in new[] { printRows, addRows, makeTags, printTags }) b.Enabled = false;
+        void Finish(T result, Exception error)
         {
-            Msg.Info(this, "Only the last rows can be deleted, so the serial numbers stay in sequence.\n\nChoose the last row (and the rows just above it) to delete them. A card no longer used keeps its row: set its Status to Void.");
+            UseWaitCursor = false;
+            UpdateButtons();
+            if (error == null) { done(result); return; }
+            var message = error switch
+            {
+                UserError u => u.Message,
+                LockedException l => l.Message + " Nothing was changed; try again in a moment.",
+                _ => "The workbook could not be changed: " + error.Message,
+            };
+            Say(message, true);
+            Msg.Error(this, message);
+        }
+        if (RunNowForTests)
+        {
+            T r = default; Exception err = null;
+            try { r = work(); } catch (Exception ex) { err = ex; }
+            Finish(r, err);
             return;
         }
-        string what = chosen.Count == 1 ? $"row {chosen[0] + 1} ({Db.SerialAt(chosen[0])})" : $"the last {chosen.Count} rows ({Db.SerialAt(chosen[0])} → {Db.SerialAt(chosen[^1])})";
-        if (!Msg.Confirm(this, $"Delete {what}?\n\nA backup of the database is kept first.", "Delete rows")) return;
-        try { CardDatabase.Backup("delete"); } catch { }
-        Db.DeleteLast(chosen.Count);
-        Refill();
-        Changed($"Deleted {what}. The next serial is {Db.SerialAt(Db.Rows.Count)}.");
-    }
-
-    // ── Import and export ──
-
-    void Import()
-    {
-        using var dlg = new OpenFileDialog { Filter = "Excel workbook|*.xlsx;*.xlsm|All files|*.*", Title = "Import the card database" };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        ImportFile(dlg.FileName);
-    }
-
-    /// <summary>Reads a sheet, says what will change, and replaces the rows (a backup is kept). Public for tests.</summary>
-    public bool ImportFile(string path)
-    {
-        CardDatabase.Import im;
-        try { im = CardDatabase.ReadImport(path); }
-        catch (UserError ex) { Msg.Error(this, ex.Message); return false; }
-        catch (IOException) { Msg.Error(this, $"{Path.GetFileName(path)} can't be read. If it is open in Excel, close it there and try again."); return false; }
-        catch (Exception ex) { Msg.Error(this, "That file can't be read: " + ex.Message); return false; }
-
-        var text = $"{im.Rows.Count:N0} rows from the sheet “{im.SheetName}”, serials from {im.FirstSerial}.";
-        if (im.Normalised.Count > 0)
-            text += $"\n\nThe same value written in other letter case is made one: {string.Join(", ", im.Normalised.Take(6))}{(im.Normalised.Count > 6 ? $" and {im.Normalised.Count - 6} more" : "")}.";
-        if (Db.Rows.Count > 0) text += $"\n\nThey replace the {Db.Rows.Count:N0} rows here now (a backup is kept).";
-        bool keep = false;
-        if (im.Gaps.Count > 0)
+        Task.Run(work).ContinueWith(t =>
         {
-            var gaps = string.Join(", ", im.Gaps.Take(5)) + (im.Gaps.Count > 5 ? $" and {im.Gaps.Count - 5} more" : "");
-            if (im.CanKeepSerials)
-            {
-                var answer = Msg.YesNoCancel(this, text + $"\n\nThe serial numbers are not in one unbroken sequence: {gaps}.\n\n"
-                    + $"Yes: every card keeps its serial; {im.Filler:N0} empty row{(im.Filler == 1 ? "" : "s")} fill the missing serials.\n"
-                    + $"No: renumber the rows in order from {im.FirstSerial}.", "Import");
-                if (answer == DialogResult.Cancel) return false;
-                keep = answer == DialogResult.Yes;
-            }
-            else if (!Msg.Confirm(this, text + $"\n\nThe serial numbers are not in one rising sequence: {gaps}.\n\nThe rows will be renumbered in order from {im.FirstSerial}.", "Import")) return false;
-        }
-        else if (!Msg.Confirm(this, text, "Import")) return false;
+            if (IsDisposed) return;
+            BeginInvoke(new Action(() => Finish(t.Exception == null ? t.Result : default, t.Exception?.InnerException)));
+        });
+    }
 
-        try { CardDatabase.Backup("import"); } catch { }
-        Db.Replace(im, keep);
+    void ChooseSerials(List<string> serials)
+    {
+        if (Log == null) return;
         ClearFilter();
-        Refill();
-        Changed($"Imported {im.Rows.Count:N0} rows from {Path.GetFileName(path)}{(keep && im.Filler > 0 ? $", with {im.Filler:N0} empty rows for missing serials" : "")}.");
-        return true;
+        var keys = serials.Select(Cells.KeyOf).ToHashSet();
+        int first = shown.FindIndex(i => keys.Contains(Log.Rows[i].Key));
+        if (first >= 0) { grid.CurrentCell = grid.Rows[first].Cells[JumperLog.Name]; grid.FirstDisplayedScrollingRowIndex = Math.Max(0, first - 2); }
+        grid.ClearSelection();
+        for (int r = 0; r < shown.Count; r++)
+            if (keys.Contains(Log.Rows[shown[r]].Key)) grid.Rows[r].Selected = true;
+        UpdateButtons();
     }
 
-    void Export()
+    // ── Requests ──
+
+    static readonly string[] RequestColumns = { "Id", "Date", "Requested for", "8-ID", "Department", "Request", "Jumpers", "Serial Number", "Status" };
+
+    string RequestCell(XRow r, int column) => column switch
     {
-        if (Db.Rows.Count == 0) { Msg.Info(this, "There are no rows to export yet."); return; }
-        var rows = Enumerable.Range(0, Db.Rows.Count).ToList();
-        if (shown.Count < Db.Rows.Count)
+        0 => r.Key,
+        1 => Cells.Display(Requests.When(r) is DateTime d ? d.Date : Requests.When(r)),
+        2 => Requests.Person(r),
+        3 => Requests.PersonId(r),
+        4 => Requests.Dept(r),
+        5 => Requests.Text(r, "Jumper Service Request"),
+        6 => string.Join(" · ", Requests.Quantities(r).Select(q => $"{q.Type.Replace(" Type", "")} {q.Count}")),
+        7 => RequestOverlay(r, JumperRequests.SerialHeading) ?? Requests.SerialText(r),
+        8 => RequestOverlay(r, JumperRequests.StatusHeading) ?? Requests.Status(r),
+        _ => "",
+    };
+
+    string RequestOverlay(XRow r, string heading) =>
+        overlay.TryGetValue((r.Key + "|" + RequestPath.ToLowerInvariant(), Cells.Heading(Requests.HeadingOf(heading) ?? heading).ToLowerInvariant()), out var v) ? v : null;
+
+    bool RequestWaiting(XRow r, int column) => column switch
+    {
+        7 => RequestOverlay(r, JumperRequests.SerialHeading) != null,
+        8 => RequestOverlay(r, JumperRequests.StatusHeading) != null,
+        _ => false,
+    };
+
+    XRow ChosenRequest()
+    {
+        if (Requests == null) return null;
+        var sel = requestGrid.SelectedRows.Cast<DataGridViewRow>().Select(r => r.Index).Where(i => i >= 0 && i < shownRequests.Count).ToList();
+        return sel.Count == 1 ? shownRequests[sel[0]] : null;
+    }
+
+    /// <summary>The requests the search and "Not completed / All" let through: not completed first, newest first.</summary>
+    public void ApplyRequestFilter(string keepKey = null)
+    {
+        keepKey ??= ChosenRequest()?.Key;
+        var q = requestSearch.Text.Trim();
+        bool openOnly = requestShow.Value == 0;
+        shownRequests = Requests == null ? new List<XRow>() : Requests.Rows
+            .Where(r => !openOnly || !Requests.IsDone(r))
+            .Where(r => q == "" || Enumerable.Range(0, RequestColumns.Length).Any(c => RequestCell(r, c).Contains(q, StringComparison.CurrentCultureIgnoreCase)))
+            .OrderBy(r => Requests.IsDone(r))
+            .ThenByDescending(r => Requests.When(r) is DateTime d ? d : DateTime.MinValue)
+            .ThenByDescending(r => r.Number).ToList();
+        requestGrid.RowCount = 0;
+        requestGrid.RowCount = shownRequests.Count;
+        requestGrid.ClearSelection();
+        int at = keepKey == null ? -1 : shownRequests.FindIndex(r => r.Key == keepKey);
+        if (at >= 0) { requestGrid.CurrentCell = requestGrid.Rows[at].Cells[0]; requestGrid.Rows[at].Selected = true; }
+        UpdateSummary();
+        UpdateButtons();
+    }
+
+    public void ChooseRequestForTests(string id)
+    {
+        var r = Requests?.Find(id);
+        if (r != null && Requests.IsDone(r)) requestShow.Select(1);   // a finished request shows only under All
+        ApplyRequestFilter(Cells.KeyOf(id));
+    }
+
+    void MakeTagsChosen()
+    {
+        var r = ChosenRequest();
+        if (r == null || Log == null) return;
+        var rows = JumperWork.RowsFor(Requests, r);
+        if (rows.Count == 0) { Msg.Info(this, $"Request {r.Key} asks for no jumpers: every quantity is 0."); return; }
+        var made = SerialList.Parse(Requests.SerialText(r)).Where(s => Log.Find(s) >= 0).ToList();
+        using var f = new MakeTagsForm(Log, Requests, r, made);
+        if (f.ShowDialog(this) != DialogResult.OK) return;
+        MakeTags(r.Key, f.FirstSerial);
+    }
+
+    /// <summary>Makes a request's tags in the log, marks the request, then opens the print dialog with them. Public for tests.</summary>
+    public void MakeTags(string requestId, string firstSerial)
+    {
+        Run($"Adding the tags of request {requestId} to {Path.GetFileName(LogPath)}…", () =>
         {
-            var answer = Msg.YesNoCancel(this, $"The filter shows {shown.Count:N0} of the {Db.Rows.Count:N0} rows.\n\nYes: export only the {shown.Count:N0} rows shown.\nNo: export all {Db.Rows.Count:N0} rows.", "Export");
-            if (answer == DialogResult.Cancel) return;
-            if (answer == DialogResult.Yes) rows = shown.ToList();
-        }
-        using var dlg = new SaveFileDialog { Filter = "Excel workbook|*.xlsx", FileName = "Card database.xlsx", Title = "Export the card database", OverwritePrompt = true };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        try { Db.Export(dlg.FileName, rows); Say($"Exported {rows.Count:N0} rows to {dlg.FileName}."); }
-        catch (IOException) { Msg.Error(this, $"{Path.GetFileName(dlg.FileName)} can't be written. If it is open in Excel, close it there and try again."); }
-        catch (Exception ex) { Msg.Error(this, "The sheet could not be saved: " + ex.Message); }
+            var serials = JumperWork.MakeTags(LogPath, RequestPath, requestId, firstSerial, writer, out var note);
+            return (serials, note);
+        }, result =>
+        {
+            Reload(background: false);
+            Say($"Request {requestId}: tags {SerialList.Format(result.serials)} added to the log.{(string.IsNullOrEmpty(result.note) ? "" : " " + result.note)}", result.note?.Contains("not written") == true || result.note?.Contains("changed it") == true);
+            var positions = result.serials.Select(s => Log.Find(s)).Where(i => i >= 0).ToList();
+            if (positions.Count == 0) return;
+            ShowPage(0);
+            ChooseSerials(result.serials);
+            PrintRows(positions);
+        });
+    }
+
+    void PrintRequestTags()
+    {
+        var r = ChosenRequest();
+        if (r == null || Log == null) return;
+        var positions = SerialList.Parse(Requests.SerialText(r)).Select(s => Log.Find(s)).Where(i => i >= 0).ToList();
+        if (positions.Count == 0) return;
+        ShowPage(0);
+        ChooseSerials(positions.Select(Log.SerialAt).ToList());
+        PrintChosen();
     }
 
     // ── Printing ──
@@ -489,54 +830,96 @@ public class DatabaseForm : GlassForm
     {
         if (grid.IsCurrentCellInEditMode) grid.EndEdit();
         var chosen = Chosen();
-        if (chosen.Count == 0) return;
-        if (chosen.Count > Numbering.MaxQuantity)
-        {
-            Msg.Info(this, $"Choose at most {Numbering.MaxQuantity} rows to print at once.");
-            return;
-        }
-        var voided = chosen.Where(i => string.Equals(Db.Rows[i].Status, "Void", StringComparison.OrdinalIgnoreCase)).ToList();
-        if (voided.Count > 0 && !Msg.Confirm(this, $"{(voided.Count == 1 ? "One of the chosen rows is" : $"{voided.Count} of the chosen rows are")} Void: {string.Join(", ", voided.Take(5).Select(Db.SerialAt))}{(voided.Count > 5 ? " …" : "")}.\n\nPrint {(voided.Count == 1 ? "it" : "them")} anyway? Cards that print are marked {Db.Spelling(6, "issued")}.", "Print Void rows")) return;
+        if (chosen.Count == 0 || Log == null) return;
+        if (chosen.Count > Numbering.MaxQuantity) { Msg.Info(this, $"Choose at most {Numbering.MaxQuantity} rows to print at once."); return; }
+        var noSerial = chosen.Where(i => Log.Rows[i].Key == "" || Log.Sheet.Duplicates.Contains(Log.Rows[i].Key)).ToList();
+        if (noSerial.Count > 0) { Msg.Info(this, $"{noSerial.Count} of the chosen rows {(noSerial.Count == 1 ? "has" : "have")} no serial, or a serial that is on two rows ({string.Join(", ", noSerial.Take(5).Select(i => Log.SerialAt(i) is { Length: > 0 } s ? s : "row " + Log.Rows[i].Number))}). Correct {(noSerial.Count == 1 ? "it" : "them")} in Excel first."); return; }
+        var notNew = chosen.Where(i => Log.Text(i, JumperLog.Status) is var s && s != "" && !string.Equals(s, Jumpers.TagCreated, StringComparison.OrdinalIgnoreCase) && !string.Equals(s, "created", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (notNew.Count > 0 && !Msg.Confirm(this, $"{(notNew.Count == 1 ? "One of the chosen tags is" : $"{notNew.Count} of the chosen tags are")} already {string.Join(" / ", notNew.Select(i => Log.Text(i, JumperLog.Status)).Distinct(StringComparer.OrdinalIgnoreCase).Take(3))}: {string.Join(", ", notNew.Take(5).Select(Log.SerialAt))}{(notNew.Count > 5 ? " …" : "")}.\n\nPrint {(notNew.Count == 1 ? "it" : "them")} again? Cards that print become {Log.Spelling(JumperLog.Status, Jumpers.Issued)}, dated today.", "Print again")) return;
         PrintRows(chosen);
     }
 
-    /// <summary>Opens the print dialog with these rows; the ones printed correctly are marked issued, dated today.</summary>
+    /// <summary>Opens the print dialog with these log rows. The ones that print correctly become Issued (dated today) at
+    /// once in the waiting changes (so a crash can't lose them), then go into the workbook through Excel.</summary>
     public void PrintRows(List<int> positions)
     {
+        var log = Log; var req = Requests;
         int marked = 0;
-        print(this, Db.ToDataSource(positions), rows =>
+        print(this, log.ToDataSource(positions), rows =>
         {
             var done = rows.Where(r => r >= 0 && r < positions.Count).Select(r => positions[r]).ToList();
-            Db.MarkIssued(done, DateTime.Today);
+            if (done.Count == 0) return;
+            try { Pending.Add(JumperWork.PrintedChanges(log, req, done, DateTime.Today)); }
+            catch (Exception ex) { Msg.Error(this, $"The cards printed, but could not be noted as issued: {ex.Message}\n\nMark them {Jumpers.Issued} in Excel: {string.Join(", ", done.Take(8).Select(log.SerialAt))}{(done.Count > 8 ? $" and {done.Count - 8} more" : "")}."); return; }
             marked += done.Count;
-            // saved at once, while the print dialog is still open: a crash (a printer driver can take the program
-            // down) or a run continued later must not lose which cards were printed
-            try { Db.Save(); }
-            catch (Exception ex) { Msg.Error(this, $"The cards printed, but the database could not be saved: {ex.Message}\n\nMark them {Db.Spelling(6, "issued")} by hand: {string.Join(", ", done.Take(8).Select(Db.SerialAt))}{(done.Count > 8 ? $" and {done.Count - 8} more" : "")}."); }
+            RefreshOverlay();
+            grid.Invalidate(); requestGrid.Invalidate();
+            FlushAsync();
         });
-        if (marked == 0) return;
-        Refill();
-        Changed($"{marked} card{(marked == 1 ? "" : "s")} printed and marked {Db.Spelling(6, "issued")}, dated today.");
+        if (marked > 0 && !flushing) Say($"{marked} card{(marked == 1 ? "" : "s")} printed and marked {log.Spelling(JumperLog.Status, Jumpers.Issued)}, dated today.");
+    }
+
+    // ── Workbooks, Excel and the check ──
+
+    void ChooseWorkbooks()
+    {
+        using var f = new WorkbooksForm(LogPath, RequestPath);
+        if (f.ShowDialog(this) != DialogResult.OK) return;
+        settings.ThisPc.LogBook = f.LogPath;
+        settings.ThisPc.RequestBook = f.RequestPath;
+        settings.Save();
+        Log = null; Requests = null;
+        Reload(background: !RunNowForTests);
+        UpdateButtons();
+    }
+
+    /// <summary>Chooses the workbooks (tests).</summary>
+    public void SetWorkbooksForTests(string logPath, string requestPath)
+    {
+        settings.ThisPc.LogBook = logPath; settings.ThisPc.RequestBook = requestPath;
+        Log = null; Requests = null;
+        Reload(background: false);
+    }
+
+    void OpenInExcel()
+    {
+        var path = tabs.Value == 0 ? LogPath : RequestPath;
+        if (path == "" || !File.Exists(path)) { ChooseWorkbooks(); return; }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception ex) { Msg.Error(this, $"{Path.GetFileName(path)} could not be opened: {ex.Message}"); }
+    }
+
+    void CheckWorkbooks()
+    {
+        if (Log == null) { Msg.Info(this, "Choose the Jumper log workbook first (Workbooks…)."); return; }
+        using var f = new CheckWorkbooksForm(JumperWork.Check(Log, Requests));
+        if (f.ShowDialog(this) != DialogResult.OK || f.Fixes.Count == 0) return;
+        Pending.Add(f.Fixes);
+        RefreshOverlay();
+        grid.Invalidate(); requestGrid.Invalidate();
+        Say($"Writing {f.Fixes.Count} fix{(f.Fixes.Count == 1 ? "" : "es")}…");
+        FlushAsync();
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape && !grid.IsCurrentCellInEditMode) { Close(); return true; }
-        if (keyData == (Keys.Control | Keys.F)) { search.Focus(); search.SelectAll(); return true; }
+        if (keyData == (Keys.Control | Keys.F)) { var box = tabs.Value == 0 ? search : requestSearch; box.Focus(); box.SelectAll(); return true; }
+        if (keyData == (Keys.Control | Keys.Tab)) { ShowPage(1 - tabs.Value); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (grid.IsCurrentCellInEditMode) grid.EndEdit();
+        refreshTimer.Stop(); retryTimer.Stop();
         base.OnFormClosing(e);
     }
 }
 
 /// <summary>
 /// A table that draws each change into a buffer and shows it in one go. A plain DataGridView paints its background
-/// and then each row straight onto the screen, so scrolling (the wheel, the arrow keys, dragging the scroll bar)
-/// flickers; the window's own off-screen drawing (<see cref="GlassForm"/>) is only on briefly after a click or key.
+/// and then each row straight onto the screen, so scrolling flickers.
 /// </summary>
 public class SmoothGrid : DataGridView
 {
@@ -546,144 +929,5 @@ public class SmoothGrid : DataGridView
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
     }
 
-    /// <summary>Draws off screen (tests).</summary>
     public bool Buffered => DoubleBuffered && GetStyle(ControlStyles.OptimizedDoubleBuffer);
-}
-
-/// <summary>Adds rows at the end of the database: how many, and the values they share (names are typed in after).</summary>
-public class AddRowsForm : GlassForm
-{
-    readonly CardDatabase db;
-    readonly NumBox count;
-    readonly TextBox first, date, person, employee;
-    readonly ChoiceBox dept, type, state;
-    readonly Caption range;
-    public int Count => (int)count.Value;
-    public string FirstSerial => first.Text.Trim().ToUpperInvariant();
-    public CardDatabase.Row Template => new()
-    {
-        Name = person.Text.Trim(), EmployeeId = employee.Text.Trim(), Dept = dept.Text.Trim(), Type = type.Text.Trim(), Status = state.Text.Trim(), Date = CardDatabase.ParseDate(date.Text),
-    };
-
-    public AddRowsForm(CardDatabase db)
-    {
-        this.db = db;
-        Text = "Add rows";
-        Font = Theme.UiFont;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(460, 384);
-
-        Controls.Add(new Caption("DATABASE", Theme.Eyebrow, Caption.Kind.Muted).At(24, 18));
-        Controls.Add(new Caption("Add rows", Theme.Title).At(22, 32));
-        int y = 82;
-        Controls.Add(new Caption("How many", Theme.SmallBold).At(24, y));
-        count = new NumBox { Location = new Point(24, y + 18), Width = 90, Minimum = 1, Maximum = 1000, Value = 1, BorderStyle = BorderStyle.FixedSingle };
-        Controls.Add(count);
-        Controls.Add(new Caption("First serial", Theme.SmallBold).At(130, y));
-        first = new TextBox { Location = new Point(130, y + 18), Width = 100, BorderStyle = BorderStyle.FixedSingle, MaxLength = 12, Text = db.Rows.Count == 0 ? db.FirstSerial : db.SerialAt(db.Rows.Count), Enabled = db.Rows.Count == 0 };
-        Controls.Add(first);
-        range = new Caption("", Theme.Small, Caption.Kind.Accent) { AutoSize = false, Location = new Point(244, y + 22), Size = new Size(200, 18) };
-        Controls.Add(range);
-
-        y += 58;
-        Controls.Add(new Caption("Shared by the new rows (pick or type)", Theme.SmallBold).At(24, y));
-        y += 20;
-        // one person's cards (e.g. 10 Pin cards for one employee): their name and ID on every new row
-        Controls.Add(new Caption("Name", Theme.Small, Caption.Kind.Muted).At(24, y));
-        person = new TextBox { Location = new Point(24, y + 17), Width = 260, BorderStyle = BorderStyle.FixedSingle, MaxLength = 100, PlaceholderText = "Empty: type the names in after" };
-        Controls.Add(person);
-        Controls.Add(new Caption("Employee ID", Theme.Small, Caption.Kind.Muted).At(294, y));
-        employee = new TextBox { Location = new Point(294, y + 17), Width = 142, BorderStyle = BorderStyle.FixedSingle, MaxLength = 40 };
-        Controls.Add(employee);
-        Suggest(employee, db.Rows.Select(r => r.EmployeeId));
-        Suggest(person, db.Rows.Select(r => r.Name));
-        // an employee already in the database: their name (and Dept) come with the ID
-        employee.Leave += (s, e) => FillFromEarlier();
-        y += 54;
-        ChoiceBox Pick(string label, int x, int width, int column, string initial)
-        {
-            Controls.Add(new Caption(label, Theme.Small, Caption.Kind.Muted).At(x, y));
-            var b = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDown, Location = new Point(x, y + 17), Width = width };
-            foreach (var v in db.Choices(column)) b.Items.Add(v);
-            b.Text = initial;
-            Controls.Add(b);
-            return b;
-        }
-        dept = Pick("Dept", 24, 130, 4, "");
-        type = Pick("Type", 164, 140, 5, "");
-        state = Pick("Status", 314, 122, 6, db.Spelling(6, "created"));
-        y += 54;
-        Controls.Add(new Caption("date", Theme.Small, Caption.Kind.Muted).At(24, y));
-        date = new TextBox { Location = new Point(24, y + 17), Width = 130, BorderStyle = BorderStyle.FixedSingle, Text = DateTime.Today.ToShortDateString() };
-        DatePopup.Attach(date);
-        Controls.Add(date);
-        Controls.Add(new Caption("No and Serial Number follow on from the last row.", Theme.Small, Caption.Kind.Muted).At(164, y + 21));
-
-        var ok = new FlatButton("Add rows") { Primary = true, Size = new Size(110, 32), Location = new Point(ClientSize.Width - 134, ClientSize.Height - 50) };
-        var cancel = new FlatButton("Cancel") { Quiet = false, Size = new Size(86, 32), Location = new Point(ClientSize.Width - 228, ClientSize.Height - 50) };
-        ok.Click += (s, e) => Accept();
-        cancel.Click += (s, e) => Close();
-        Controls.AddRange(new Control[] { ok, cancel });
-        count.ValueChanged += (s, e) => ShowRange();
-        first.TextChanged += (s, e) => ShowRange();
-        AcceptButton = null;
-        Dpi.ScaleForm(this);
-        Theme.Apply(this);
-        ShowRange();
-    }
-
-    public override string HelpTopic => "database";
-
-    static void Suggest(TextBox box, IEnumerable<string> values)
-    {
-        var known = new AutoCompleteStringCollection();
-        known.AddRange(values.Where(v => v != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
-        box.AutoCompleteCustomSource = known;
-        box.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
-        box.AutoCompleteSource = AutoCompleteSource.CustomSource;
-    }
-
-    /// <summary>Fills the fields as if typed (tests).</summary>
-    public void FillForTests(int howMany, string name, string id, string typeText)
-    {
-        count.Value = howMany; person.Text = name; employee.Text = id; type.Text = typeText;
-        FillFromEarlier();
-    }
-
-    /// <summary>When the Employee ID is already in the database and Name (or Dept) is empty, takes them from that
-    /// employee's newest row.</summary>
-    void FillFromEarlier()
-    {
-        var id = employee.Text.Trim();
-        if (id == "") return;
-        var earlier = db.Rows.LastOrDefault(r => string.Equals(r.EmployeeId, id, StringComparison.OrdinalIgnoreCase));
-        if (earlier == null) return;
-        if (person.Text.Trim() == "") person.Text = earlier.Name;
-        if (dept.Text.Trim() == "") dept.Text = earlier.Dept;
-    }
-
-    void ShowRange()
-    {
-        bool valid = Serials.Valid(FirstSerial);
-        var start = db.Rows.Count == 0 ? FirstSerial : db.SerialAt(db.Rows.Count);
-        range.Text = !valid ? "A serial is letters then digits, e.g. JTA01" : Count == 1 ? start : $"{start} → {Serials.At(start, Count - 1)}";
-        range.ForeColor = valid ? Theme.Accent : Theme.Danger;
-    }
-
-    void Accept()
-    {
-        if (!Serials.Valid(FirstSerial)) { Msg.Error(this, "Type the first serial as letters then digits, e.g. JTA01."); first.Focus(); return; }
-        if (date.Text.Trim() != "" && CardDatabase.DateOf(CardDatabase.ParseDate(date.Text)) == null) { Msg.Error(this, "The date can't be read. Type it as " + DateTime.Today.ToShortDateString() + ", or leave it empty."); date.Focus(); return; }
-        DialogResult = DialogResult.OK;
-        Close();
-    }
-
-    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-    {
-        if (keyData == Keys.Escape) { Close(); return true; }
-        if (keyData == Keys.Enter && ActiveControl is not ComboBox { DroppedDown: true }) { Accept(); return true; }
-        return base.ProcessCmdKey(ref msg, keyData);
-    }
 }

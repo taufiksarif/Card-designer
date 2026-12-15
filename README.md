@@ -146,6 +146,15 @@ In **Print cards → Data merge**, choose **Spreadsheet…** and pick an Excel (
 - For photos, select a picture item and type `{{Photo}}` (any column name) in **Picture from spreadsheet column**. Each card then shows the picture file named in that column: a file name next to the spreadsheet, or a full path. Rows without a file keep the design's picture.
 - The preview shows the first and last cards of the run with their rows, and the checks report placeholders that match no column and photo files that can't be found.
 
+### Database: the Jumper log and the requests
+
+**Database** in the top bar works on two shared Excel workbooks in OneDrive, which stay the master copy: the **Jumper log** (one row per tag: No, Serial Number, Name, 8ID, Dept, Type, Status, date) and the **Jumper request** workbook (the form responses, by Id). Choose them once per computer with **Workbooks…**.
+
+- The page reads the files itself (or, while a workbook is open in Excel on this computer, what Excel holds) and writes every change through Excel, so OneDrive's co-authoring merges it with other people's. Rows are found by serial or Id, columns by heading; a cell is changed only if it still holds what you saw, and a serial on two rows or a formula cell is never written. A change waiting for Excel shows in amber and is kept until Excel takes it.
+- **Make tags and print** (Requests page) adds a log row per jumper on the next serials (after JTR99 comes JTS01), as "tag created", writes the serial range into the request and sets it to "tag created", then opens the print dialog. **Add rows…** adds tags without a request.
+- Printing log rows works as before: each card shows its row's Serial Number. The tags that printed correctly become **Issued**, dated, and a request becomes **Completed** when all its tags are issued.
+- **Check workbooks…** lists what doesn't fit between the two (serials on two rows, No out of sequence, other spellings, request serials missing from the log, finished requests not marked) and fixes the ones it can.
+
 ### Print history
 
 Every run is kept in **Print cards → History…**: when, which design, which card numbers (or spreadsheet rows), the sides, the printer, and whether you said the cards printed correctly. Choose a run and **Print again** to put its card number, quantity and sides back in the print dialog. The log is `print-history.jsonl` in the data folder.

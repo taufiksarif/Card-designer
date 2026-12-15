@@ -173,7 +173,7 @@ public class MainForm : GlassForm
             return b;
         }
         Btn("Print cards", "Print one card or a numbered run (Ctrl+P)", (s, e) => OpenPrint(), primary: true, icon: "▣");
-        Btn("Database", "The card database: every card with its serial number. Import and export the Excel sheet, filter, and print cards for chosen rows", (s, e) => OpenDatabase());
+        Btn("Database", "The Jumper log and requests (the shared Excel workbooks): make tags for a request, filter, and print cards for chosen rows", (s, e) => OpenDatabase());
         Btn("Templates", "Load a built-in template, or save this design as one", (s, e) => OpenTemplates());
         Btn("Save project", "Save the design to a file (Ctrl+S)", (s, e) => SaveProjectAs());
         Btn("Open", "Open a project file (Ctrl+O)", (s, e) => OpenProject());
@@ -1603,7 +1603,7 @@ public class MainForm : GlassForm
     void OpenDatabase()
     {
         DatabaseForm f;
-        try { f = new DatabaseForm(OpenPrint); }
+        try { f = new DatabaseForm(OpenPrint, settings); }
         catch (UserError ex) { Msg.Error(this, ex.Message); return; }
         using (f) f.ShowDialog(this);
     }
@@ -1662,7 +1662,7 @@ public class MainForm : GlassForm
         string what = run.First != "" ? $" ({run.Numbers})" : run.DataFile != "" ? $" ({run.DataFile}, rows {run.Rows})" : "";
         Msg.Info(this, $"The last print run did not finish: Card Studio closed while printing {run.Cards}{what}. Some of them may have printed.\n\n" +
             (next != "" ? $"So that no card number is used twice, the next card number is now {settings.NextCardNumber}. " : "") +
-            (run.Start == "" && run.First != "" ? "Cards from the card database that printed are not marked issued yet: mark them in the Database window. " : "") +
+            (run.Start == "" && run.First != "" ? "Tags from the Database that printed may not be marked Issued in the Jumper log yet: check them there. " : "") +
             "Check the cards that came out. To print missing ones again, open Print cards → History… and choose the run marked \"unknown\".");
     }
 

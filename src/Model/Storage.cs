@@ -104,6 +104,8 @@ public sealed class Settings
         public string Printer = "";          // empty: ask with the Windows print dialog each time
         public double OffsetX, OffsetY;      // mm: moves the printed card right / down on this printer (minus: left / up)
         public string Preferences;           // the printer driver's settings (DEVMODE), base64; null: the driver's defaults
+        // the Database page's two workbooks on this computer (each PC has its own OneDrive folder path); "" = not chosen
+        public string LogBook = "", RequestBook = "";
     }
     public Dictionary<string, PcPrinter> Printers = new(StringComparer.OrdinalIgnoreCase);
     public PcPrinter ThisPc
@@ -142,6 +144,8 @@ public sealed class Settings
                     if (po["offsetX"] is JsonValue ox && ox.TryGetValue(out double dx)) p.OffsetX = Math.Clamp(dx, -10, 10);
                     if (po["offsetY"] is JsonValue oy && oy.TryGetValue(out double dy)) p.OffsetY = Math.Clamp(dy, -10, 10);
                     if (po["preferences"] is JsonValue pp && pp.TryGetValue(out string prefs)) p.Preferences = prefs;
+                    if (po["logBook"] is JsonValue lb && lb.TryGetValue(out string logBook)) p.LogBook = logBook ?? "";
+                    if (po["requestBook"] is JsonValue rb && rb.TryGetValue(out string requestBook)) p.RequestBook = requestBook ?? "";
                     s.Printers[pc] = p;
                 }
         }
@@ -160,7 +164,7 @@ public sealed class Settings
             };
             var printers = new JsonObject();
             foreach (var (pc, p) in Printers)
-                printers[pc] = new JsonObject { ["printer"] = p.Printer, ["offsetX"] = p.OffsetX, ["offsetY"] = p.OffsetY, ["preferences"] = p.Preferences };
+                printers[pc] = new JsonObject { ["printer"] = p.Printer, ["offsetX"] = p.OffsetX, ["offsetY"] = p.OffsetY, ["preferences"] = p.Preferences, ["logBook"] = p.LogBook, ["requestBook"] = p.RequestBook };
             o["printers"] = printers;
             if (PrintingRun != null) { o["printingRun"] = PrintHistory.ToJson(PrintingRun); o["printingRunNext"] = PrintingRunNext; }   // only while printing
             Storage.WriteAtomic(Storage.SettingsFile, o.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
