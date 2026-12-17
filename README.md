@@ -2,7 +2,7 @@
 
 Card Studio is a portable Windows app for designing and printing cards. Design both sides of a card, then print one card or a run of cards numbered in sequence (JTG001, JTG002, JTG003 …) through the printer driver installed on your computer. It works offline and needs no account, installation or administrator rights.
 
-Version 2 is a native Windows app (C# .NET 8, WinForms) packed into one self-contained file, `CardStudio.exe`. It needs nothing else installed: no .NET, no browser engine, no helper programs.
+Version 2 is a native Windows app (C# .NET 10, WinForms) packed into one self-contained file, `CardStudio.exe`. It needs nothing else installed: no .NET, no browser engine, no helper programs.
 
 ## User manual (F1)
 
@@ -23,14 +23,14 @@ The app isn't code-signed, so the first time you run it, Windows SmartScreen may
 | Requirement | Notes |
 | --- | --- |
 | Windows 10 (version 1809 or newer) or 11, 64-bit | |
-| .NET SDK 8 or newer | Any SDK from 8 up builds the `net8.0-windows10.0.19041.0` target (`C:\Program Files\dotnet\dotnet.exe`). |
+| .NET SDK 10 or newer | The project targets .NET 10 (`net10.0-windows10.0.19041.0`, long-term support until November 2028); .NET 8 is no longer supported and its SDK can't build it. Check with `dotnet --list-sdks`. |
 | Internet connection | First build only, to download the QRCoder and ZXing.Net packages, the .NET runtime packs and the Windows SDK projection (used for face detection) (skipped if they are already in the NuGet cache). |
 
 Build and try it:
 
 ```
 dotnet build src -c Debug
-src\bin\Debug\net8.0-windows10.0.19041.0\win-x64\CardStudio.exe
+src\bin\Debug\net10.0-windows10.0.19041.0\win-x64\CardStudio.exe
 ```
 
 Publish the single file:
@@ -39,7 +39,7 @@ Publish the single file:
 dotnet publish src -c Release -o dist
 ```
 
-This writes `dist\CardStudio.exe` (about 240 MB: uncompressed and compiled ahead of time for a fast start, the same settings as TeamWork; about 65 MB of it is the Windows SDK projection for face detection). Close Card Studio before publishing. Publishing leaves `dist\Card Studio Data` alone.
+This writes `dist\CardStudio.exe` (about 195 MB on .NET 10: uncompressed and compiled ahead of time for a fast start, the same settings as TeamWork; about 65 MB of it is the Windows SDK projection for face detection). Close Card Studio before publishing. Publishing leaves `dist\Card Studio Data` alone.
 
 ### Releases on GitHub
 
