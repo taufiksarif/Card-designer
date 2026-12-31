@@ -1,8 +1,8 @@
 # Builds CardStudio.exe on GitHub's Windows machine, runs the self-test, and attaches the exe to a GitHub Release.
 #
 # To make a release: set <Version> in src/CardStudio.csproj, commit, then push a tag with the same version:
-#   git tag v2.1.0
-#   git push origin v2.1.0
+#   git tag v2.1.9
+#   git push origin v2.1.9
 # "Run workflow" on the Actions tab builds the exe without a release (download it from the run's artifacts).
 name: Build and release
 
@@ -17,10 +17,19 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - name: The tag is the version in CardStudio.csproj
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content src/CardStudio.csproj)).SelectSingleNode('//Version').InnerText
+          $tag = $env:GITHUB_REF_NAME.Substring(1)
+          if ($tag -ne $version) { throw "The tag is $tag, but src/CardStudio.csproj says $version. Set <Version> first, then tag again." }
+
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
@@ -33,18 +42,21 @@ jobs:
           CARDSTUDIO_CI: "1"
         run: |
           $p = Start-Process dist\CardStudio.exe -ArgumentList "--selftest", "$env:RUNNER_TEMP\selftest" -PassThru
+          $null = $p.Handle   # or the exit code is lost
           if (-not $p.WaitForExit(300000)) { $p.Kill(); throw "The self-test did not finish in 5 minutes" }
           Get-Content "$env:RUNNER_TEMP\selftest\selftest.log"
           if ($p.ExitCode -ne 0) { throw "The self-test failed (exit code $($p.ExitCode))" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CardStudio
           path: dist/CardStudio.exe
+          if-no-files-found: error
 
       - name: Attach the exe to the release
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
-        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/CardStudio.exe
+          fail_on_unmatched_files: true
           generate_release_notes: true
