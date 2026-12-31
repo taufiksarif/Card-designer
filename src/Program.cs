@@ -19,7 +19,9 @@ static class Program
             return 0;
         }
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (s, e) => MessageBox.Show("Something went wrong:\n\n" + e.Exception.Message, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        Application.ThreadException += (s, e) => Msg.Unexpected(null, e.Exception, "Screen");
+        AppDomain.CurrentDomain.UnhandledException += (s, e) => { if (e.ExceptionObject is Exception ex) Msg.Unexpected(null, ex, "The app had to close"); };
+        TaskScheduler.UnobservedTaskException += (s, e) => { ErrorLog.Write(e.Exception, "Background"); e.SetObserved(); };
         var settings = Settings.Load();
         Theme.Init(Theme.ParseMode(settings.Theme));
         using var main = new MainForm(settings);

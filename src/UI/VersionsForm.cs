@@ -153,7 +153,7 @@ public class VersionsForm : GlassForm
         var v = Selected;
         if (v == null) return;
         if (!Msg.Confirm(this, $"Delete the version from {v.Time:g}?\n\nIt can't be brought back.", "Delete version")) return;
-        try { Versions.Delete(v); } catch (Exception ex) { status.Text = "Could not delete it: " + ex.Message; status.ForeColor = Theme.Danger; return; }
+        try { Versions.Delete(v); } catch (Exception ex) { ErrorLog.Write(ex, "Delete version"); status.Text = "Could not delete it: " + ex.Message; status.ForeColor = Theme.Danger; return; }
         int at = list.SelectedIndices[0];
         Fill();
         if (list.Items.Count > 0) { list.SelectedItems.Cast<ListViewItem>().ToList().ForEach(i => i.Selected = false); list.Items[Math.Min(at, list.Items.Count - 1)].Selected = true; }

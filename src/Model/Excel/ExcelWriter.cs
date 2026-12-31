@@ -33,6 +33,8 @@ public sealed class AppendResult
     public List<(string Key, int Row)> Added = new();
     /// <summary>Keys already in the sheet: then nothing is added.</summary>
     public List<string> Taken = new();
+    /// <summary>Cells Excel stored differently from what was asked (each is read back): "JTR54 Name".</summary>
+    public List<string> Altered = new();
     public string Note;
 }
 
@@ -42,7 +44,7 @@ public interface IBookWriter
     /// <summary>The workbook as Excel on this PC holds it, when it is open there; null otherwise.</summary>
     XBook ReadLive(string path, XBook disk, string keyHeading);
     WriteResult Write(string path, string sheet, string keyHeading, IReadOnlyList<CellEdit> edits);
-    /// <summary>Adds rows at the end of the sheet. When any key is already there nothing is added (<see cref="AppendResult.Taken"/>).
+    /// <summary>Adds rows at the end of the sheet, first into empty rows prepared there (numbered, formulas ready, nothing else). When any key is already there nothing is added (<see cref="AppendResult.Taken"/>).
     /// <paramref name="numberHeading"/> gets each row's position under the header row (1, 2, 3 …).</summary>
     AppendResult Append(string path, string sheet, string keyHeading, IReadOnlyList<IReadOnlyDictionary<string, object>> rows, string numberHeading);
 }
@@ -175,8 +177,9 @@ public sealed class ExcelWriter : IBookWriter
     [DllImport("ole32.dll")] static extern int CreateBindCtx(int reserved, out IBindCtx ctx);
 
     /// <summary>The workbook open in some Excel on this PC: Excel registers each open workbook in the running object
-    /// table under its full path (a OneDrive file under its https address: then the same file name).</summary>
-    static dynamic FindOpen(string path)
+    /// table under its full path. A OneDrive file shows its https address: then the same file name, and it must have
+    /// <paramref name="sheets"/> too, so another workbook of that name is never taken for ours.</summary>
+    static dynamic FindOpen(string path, IReadOnlyCollection<string> sheets)
     {
         var full = Path.GetFullPath(path);
         var name = Path.GetFileName(path);
@@ -199,7 +202,9 @@ public sealed class ExcelWriter : IBookWriter
                     if (!same && !sameName) continue;
                     rot.GetObject(m[0], out var o);
                     if (!IsWorkbook(o)) { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); continue; }
-                    if (same) exact = o; else byName = o;
+                    if (same) exact = o;
+                    else if (HasSheets(o, sheets)) byName = o;
+                    else Marshal.ReleaseComObject(o);
                 }
                 finally { if (m[0] != null) { Marshal.ReleaseComObject(m[0]); m[0] = null; } }
             }
@@ -217,11 +222,21 @@ public sealed class ExcelWriter : IBookWriter
         try { dynamic d = o; string n = d.FullName; object s = d.Worksheets; return n != null && s != null; } catch { return false; }
     }
 
-    (dynamic Book, bool Ours) Open(string path)
+    static bool HasSheets(object o, IReadOnlyCollection<string> sheets)
+    {
+        var have = new List<string>();
+        dynamic book = o;
+        foreach (dynamic ws in book.Worksheets) have.Add((string)ws.Name);
+        return HasSheets(have, sheets);
+    }
+
+    internal static bool HasSheets(IReadOnlyCollection<string> have, IReadOnlyCollection<string> want) => want.All(s => have.Any(h => Cells.Same(h, s)));
+
+    (dynamic Book, bool Ours) Open(string path, string sheet)
     {
         var full = Path.GetFullPath(path);
         if (ours.TryGetValue(full, out var mine)) return (mine, true);
-        var open = FindOpen(path);
+        var open = FindOpen(path, new[] { sheet });
         if (open != null)
         {
             if ((bool)open.ReadOnly) throw new LockedException($"{Path.GetFileName(path)} is open read-only in Excel. Click Enable Editing there (or close it), then try again.");
@@ -394,7 +409,7 @@ public sealed class ExcelWriter : IBookWriter
     public WriteResult Write(string path, string sheet, string keyHeading, IReadOnlyList<CellEdit> edits) => Run(() =>
     {
         var res = new WriteResult();
-        var (book, ours) = Open(path);
+        var (book, ours) = Open(path, sheet);
         bool wasSaved = ours || (bool)book.Saved;
         int shift = (bool)book.Date1904 ? 1462 : 0;
         dynamic ws = SheetOf(book, sheet);
@@ -424,7 +439,7 @@ public sealed class ExcelWriter : IBookWriter
     public AppendResult Append(string path, string sheet, string keyHeading, IReadOnlyList<IReadOnlyDictionary<string, object>> rows, string numberHeading) => Run(() =>
     {
         var res = new AppendResult();
-        var (book, ours) = Open(path);
+        var (book, ours) = Open(path, sheet);
         bool wasSaved = ours || (bool)book.Saved;
         int shift = (bool)book.Date1904 ? 1462 : 0;
         dynamic ws = SheetOf(book, sheet) ?? throw new UserError($"The sheet “{sheet}” is not in {Path.GetFileName(path)} any more.");
@@ -433,27 +448,46 @@ public sealed class ExcelWriter : IBookWriter
             if (r.TryGetValue(keyHeading, out var k) && lay.Rows.ContainsKey(Cells.KeyOf(k))) res.Taken.Add(Cells.Canon(k));
         if (res.Taken.Count > 0) return res;
         int numberCol = numberHeading == null ? -1 : lay.Col(numberHeading);
+        var prepared = Prepared(ws, lay, keyHeading, rows.SelectMany(r => r.Keys));
         foreach (var r in rows)
         {
             int at;
-            if (lay.Table != null) { dynamic lr = lay.Table.ListRows.Add(); at = (int)lr.Range.Row; }
+            if (prepared.Count > 0) at = prepared.Dequeue();
+            else if (lay.Table != null) { dynamic lr = lay.Table.ListRows.Add(); at = (int)lr.Range.Row; }
             else at = lay.LastRow + 1;
             lay.LastRow = Math.Max(lay.LastRow, at);
-            foreach (var (heading, value) in r)
+            void Set(int col, string heading, object value)
             {
-                int col = lay.Col(heading);
-                if (col < 0) continue;
                 dynamic cell = ws.Cells[at, col];
-                if ((bool)cell.HasFormula) continue;
-                Put(cell, value, shift);
+                if ((bool)cell.HasFormula) return;
+                object stored = Put(cell, value, shift);
+                if (CellCanon(cell, shift) != Cells.Canon(stored)) res.Altered.Add($"{Cells.Canon(r[keyHeading])} {heading}");
             }
-            if (numberCol > 0 && !(bool)ws.Cells[at, numberCol].HasFormula) Put(ws.Cells[at, numberCol], (double)(at - lay.HeaderRow), shift);
+            foreach (var (heading, value) in r)
+                if (lay.Col(heading) is var col && col > 0) Set(col, heading, value);
+            if (numberCol > 0) Set(numberCol, numberHeading, (double)(at - lay.HeaderRow));
             res.Added.Add((Cells.Canon(r[keyHeading]), at));
         }
         Save((object)book, ours, wasSaved, n => res.Note = n);
         Forget(path);
         return res;
     });
+
+    /// <summary>The empty rows prepared under the last row that has a key: nothing in the key's column or in any column
+    /// to be written (a number, a formula or a format may be there).</summary>
+    static Queue<int> Prepared(object sheetObject, Layout lay, string keyHeading, IEnumerable<string> headings)
+    {
+        dynamic ws = sheetObject;
+        var free = new Queue<int>();
+        int from = lay.Rows.Count == 0 ? lay.HeaderRow + 1 : lay.Rows.Values.Max(r => r.Max()) + 1;
+        if (from > lay.LastRow) return free;
+        var cols = headings.Append(keyHeading).Select(lay.Col).Where(c => c > 0).Distinct().ToList();
+        int minC = cols.Min(), maxC = cols.Max();
+        object[,] body = Grid((object)ws.Range(ws.Cells[from, minC], ws.Cells[lay.LastRow, maxC]).Value2);
+        for (int i = 1; i <= body.GetLength(0); i++)
+            if (cols.All(c => Cells.Canon(body[i, c - minC + 1]) == "")) free.Enqueue(from + i - 1);
+        return free;
+    }
 
     readonly ConcurrentDictionary<string, XBook> liveCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -508,7 +542,7 @@ public sealed class ExcelWriter : IBookWriter
         if (liveCache.TryGetValue(key, out var hit) && DateTime.Now - hit.ReadAt < TimeSpan.FromSeconds(3) && hit.Stamp == disk.Stamp) return hit;
         var book = Run(() =>
         {
-            dynamic wb = FindOpen(path);
+            dynamic wb = FindOpen(path, disk.Sheets.Select(s => s.Name).ToList());
             if (wb == null) return (XBook)null;
             int shift = (bool)wb.Date1904 ? 1462 : 0;
             var live = new XBook { Path = disk.Path, Live = true, Stamp = disk.Stamp, Size = disk.Size };
@@ -521,7 +555,7 @@ public sealed class ExcelWriter : IBookWriter
                 foreach (var c in ds.Columns)
                 {
                     int at = lay.Col(c.Name);
-                    if (at > 0) sheet.Columns.Add(new XColumn { Name = c.Name, Index = at, Formula = c.Formula, IsDate = c.IsDate });
+                    if (at > 0) sheet.Columns.Add(new XColumn { Name = c.Name, Index = at, Formula = c.Formula, IsDate = c.IsDate, Choices = c.Choices });
                 }
                 if (sheet.Columns.Count == 0 || lay.LastRow <= lay.HeaderRow) { sheet.Finish(); live.Sheets.Add(sheet); continue; }
                 int minC = sheet.Columns.Min(c => c.Index), maxC = sheet.Columns.Max(c => c.Index);

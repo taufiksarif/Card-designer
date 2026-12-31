@@ -232,7 +232,7 @@ public class PrintForm : GlassForm
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try { SetData(DataSource.Open(dlg.FileName)); }
         catch (UserError ex) { Msg.Error(this, ex.Message); }
-        catch (Exception ex) { Msg.Error(this, "That file can't be read: " + ex.Message); }
+        catch (Exception ex) { Msg.Unexpected(this, ex, "Data merge", "That file can't be read: "); }
     }
 
     /// <summary>Uses a spreadsheet (one card per row in the chosen range), or none.</summary>
@@ -386,7 +386,7 @@ public class PrintForm : GlassForm
             {
                 if (cancel.IsCancellationRequested) break;
                 try { results.Add(new PreviewResult(job, CardRenderer.RenderSide(snapshot, job.Side, 150, job.Number, o.Color, o.Data, o.RowOf(job.Index)), null)); }
-                catch (Exception ex) { results.Add(new PreviewResult(job, null, ex.Message)); }
+                catch (Exception ex) { ErrorLog.Write(ex, "Print preview"); results.Add(new PreviewResult(job, null, ex.Message)); }
             }
             void Drop() { foreach (var r in results) r.Picture?.Dispose(); }
             if (cancel.IsCancellationRequested || IsDisposed) { Drop(); return; }
@@ -488,7 +488,7 @@ public class PrintForm : GlassForm
             settings.Save();
             UpdateDialog();
         }
-        catch (Exception ex) { Msg.Error(this, ex.Message); }
+        catch (Exception ex) { Msg.Unexpected(this, ex, "Printer preferences", ""); }
     }
 
     /// <summary>Runs a print job and reports problems; null when it failed.</summary>
@@ -499,7 +499,7 @@ public class PrintForm : GlassForm
         UseWaitCursor = true;
         try { return job(); }
         catch (UserError ex) { Msg.Error(this, ex.Message); return null; }
-        catch (Exception ex) { Msg.Error(this, "Printing failed: " + ex.Message); return null; }
+        catch (Exception ex) { Msg.Unexpected(this, ex, "Printing", "Printing failed: "); return null; }
         finally
         {
             UseWaitCursor = false;

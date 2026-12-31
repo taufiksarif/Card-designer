@@ -194,7 +194,7 @@ public class TemplateForm : GlassForm
             status.ForeColor = Theme.Accent;
             RefreshGallery();
         }
-        catch (Exception ex) { status.Text = "Could not save the template: " + ex.Message; status.ForeColor = Theme.Danger; }
+        catch (Exception ex) { ErrorLog.Write(ex, "Save template"); status.Text = "Could not save the template: " + ex.Message; status.ForeColor = Theme.Danger; }
     }
 
     /// <summary>Waits for the pictures being drawn (tests).</summary>
@@ -213,7 +213,7 @@ public class AboutForm : GlassForm
 {
     public static void ShowAbout(IWin32Window owner) { using var f = new AboutForm(); f.ShowDialog(owner); }
 
-    AboutForm()
+    public AboutForm()
     {
         Text = "About Card Studio";
         Font = Theme.UiFont;
@@ -233,10 +233,21 @@ public class AboutForm : GlassForm
         var ok = new FlatButton("Close") { Primary = true, Location = new Point(356, 208), Size = new Size(80, 30) };
         ok.Click += (s, e) => Close();
         Controls.Add(ok);
+        var errors = new FlatButton("Error log") { Quiet = false, Location = new Point(24, 208), Size = new Size(92, 30) };
+        errors.Click += (s, e) => OpenErrorLog();
+        Controls.Add(errors);
         Dpi.ScaleForm(this);
         Theme.Apply(this);
         link.BackColor = Color.Transparent;
         link.LinkColor = Theme.Accent;
+    }
+
+    /// <summary>Opens the error log in the text editor.</summary>
+    public void OpenErrorLog()
+    {
+        if (!File.Exists(ErrorLog.FilePath)) { Msg.Info(this, "No errors have been recorded on this computer."); return; }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ErrorLog.FilePath) { UseShellExecute = true }); }
+        catch (Exception ex) { Msg.Error(this, $"{ErrorLog.FilePath} could not be opened: {ex.Message}"); }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

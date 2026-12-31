@@ -33,6 +33,7 @@ public class WorkbooksForm : GlassForm
             {
                 using var dlg = new OpenFileDialog { Filter = "Excel workbook|*.xlsx;*.xlsm", Title = label };
                 if (File.Exists(box.Text)) { dlg.InitialDirectory = Path.GetDirectoryName(box.Text); dlg.FileName = Path.GetFileName(box.Text); }
+                else if (CloudFiles.Folders().FirstOrDefault(Directory.Exists) is { } synced) dlg.InitialDirectory = synced;
                 if (dlg.ShowDialog(this) == DialogResult.OK) box.Text = dlg.FileName;
             };
             box.TextChanged += (s, e) => Describe(box, note, key);
@@ -220,15 +221,16 @@ public class AddRowsForm : GlassForm
         Controls.Add(new Caption(log.Heading(JumperLog.Id8), Theme.Small, Caption.Kind.Muted).At(294, y));
         employee = new TextBox { Location = new Point(294, y + 17), Width = 142, BorderStyle = BorderStyle.FixedSingle, MaxLength = 40 };
         Controls.Add(employee);
-        Suggest(employee, Enumerable.Range(0, log.Count).Select(i => log.Text(i, JumperLog.Id8)));
-        Suggest(person, Enumerable.Range(0, log.Count).Select(i => log.Text(i, JumperLog.Name)));
+        // an 8ID is never completed by itself: "1234" may be a new one, and it fills in the person
+        Typing.Suggest(employee, Enumerable.Range(0, log.Count).Select(i => log.Text(i, JumperLog.Id8)), append: false);
+        Typing.Suggest(person, Enumerable.Range(0, log.Count).Select(i => log.Text(i, JumperLog.Name)));
         employee.Leave += (s, e) => FillFromEarlier();
         y += 54;
         ChoiceBox Pick(string label, int x, int width, int field)
         {
             Controls.Add(new Caption(label, Theme.Small, Caption.Kind.Muted).At(x, y));
             var b = new ChoiceBox { DropDownStyle = ComboBoxStyle.DropDown, Location = new Point(x, y + 17), Width = width };
-            foreach (var v in log.Choices(field)) b.Items.Add(v);
+            Typing.Suggest(b, log.Offered(field));
             Controls.Add(b);
             return b;
         }
@@ -249,15 +251,6 @@ public class AddRowsForm : GlassForm
     }
 
     public override string HelpTopic => "database";
-
-    static void Suggest(TextBox box, IEnumerable<string> values)
-    {
-        var known = new AutoCompleteStringCollection();
-        known.AddRange(values.Where(v => v != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
-        box.AutoCompleteCustomSource = known;
-        box.AutoCompleteMode = AutoCompleteMode.SuggestAppend;
-        box.AutoCompleteSource = AutoCompleteSource.CustomSource;
-    }
 
     /// <summary>Fills the fields as if typed (tests).</summary>
     public void FillForTests(int howMany, string name, string id, string typeText)
@@ -290,6 +283,11 @@ public class AddRowsForm : GlassForm
     void Accept()
     {
         if (!Serials.Valid(FirstSerial)) { Msg.Error(this, "Type the first serial as letters then digits, e.g. JTR54."); first.Focus(); return; }
+        // Enter adds them without leaving the box: what leaving would have done comes first
+        ActiveControl = null;
+        dept.Text = Typing.KnownSpelling(log.Offered(JumperLog.Dept), dept.Text);
+        type.Text = Typing.KnownSpelling(log.Offered(JumperLog.Type), type.Text);
+        FillFromEarlier();
         DialogResult = DialogResult.OK;
         Close();
     }

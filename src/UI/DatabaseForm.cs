@@ -30,6 +30,10 @@ public class DatabaseForm : GlassForm
     readonly FlatButton clear, printRows, addRows, makeTags, printTags, workbooksButton;
     readonly List<Control> logControls = new(), requestControls = new();
     readonly System.Windows.Forms.Timer filterTimer = new() { Interval = 200 }, refreshTimer = new() { Interval = 15000 }, retryTimer = new() { Interval = 60000 };
+    /// <summary>Looks again shortly after a workbook file changes (OneDrive replaces it in several steps); the 15 s check stays for a missed one.</summary>
+    readonly System.Windows.Forms.Timer changedTimer = new() { Interval = 1500 };
+    readonly List<FileSystemWatcher> watchers = new();
+    string watched;
     readonly ToolTip tips = new();
     List<int> shown = new();
     List<XRow> shownRequests = new();
@@ -182,13 +186,20 @@ public class DatabaseForm : GlassForm
         {
             if (Log == null || e.RowIndex < 0 || e.RowIndex >= shown.Count || !Log.Editable(e.ColumnIndex)) return;
             var text = e.Value as string ?? Convert.ToString(e.Value, CultureInfo.CurrentCulture) ?? "";
-            if (text.Trim() == ShownValue(shown[e.RowIndex], e.ColumnIndex, out _)) return;
+            var own = ShownValue(shown[e.RowIndex], e.ColumnIndex, out _);
+            if (e.ColumnIndex is JumperLog.Dept or JumperLog.Type or JumperLog.Status) text = Typing.KnownSpelling(Log.Offered(e.ColumnIndex).Concat(Log.Choices(e.ColumnIndex)), text, own);
+            if (text.Trim() == own) return;
             Change(new List<int> { shown[e.RowIndex] }, e.ColumnIndex, text);
         };
         grid.CellBeginEdit += (s, e) => { if (Log == null || !Log.Editable(e.ColumnIndex)) e.Cancel = true; };
         grid.EditingControlShowing += (s, e) =>
         {
-            if (e.Control is ComboBox cb) { cb.DropDownStyle = ComboBoxStyle.DropDown; cb.AutoCompleteMode = AutoCompleteMode.SuggestAppend; cb.AutoCompleteSource = AutoCompleteSource.ListItems; }
+            if (e.Control is ComboBox cb) 
+            {
+                // Suggest, not SuggestAppend: the part Windows adds would be saved when the cell is left ("Serv" → "Service")
+                cb.DropDownStyle = ComboBoxStyle.DropDown; cb.AutoCompleteMode = AutoCompleteMode.Suggest; cb.AutoCompleteSource = AutoCompleteSource.ListItems;
+                cb.TextChanged -= CellTyped; cb.TextChanged += CellTyped;
+            }
             e.Control.BackColor = Theme.Input; e.Control.ForeColor = Theme.Text;
         };
         grid.CellValidating += (s, e) =>
@@ -248,6 +259,7 @@ public class DatabaseForm : GlassForm
         Controls.Add(close);
 
         refreshTimer.Tick += (s, e) => CheckForChanges();
+        changedTimer.Tick += (s, e) => { changedTimer.Stop(); CheckForChanges(); };
         retryTimer.Tick += (s, e) => { if (Pending.Load().Count > 0) FlushAsync(); };
 
         Dpi.ScaleForm(this);
@@ -256,6 +268,14 @@ public class DatabaseForm : GlassForm
         Theme.Apply(this);
         ShowPage(0);
         Reload(background: !RunNowForTests);
+    }
+
+    void CellTyped(object sender, EventArgs e)
+    {
+        if (!((Control)sender).Focused) return;
+        // the grid only notices a value picked from the list: without this a typed one is dropped when the cell is left
+        if (!grid.IsCurrentCellDirty) grid.NotifyCurrentCellDirty(true);
+        DarkList.Look();
     }
 
     static SmoothGrid NewGrid()
@@ -336,6 +356,29 @@ public class DatabaseForm : GlassForm
         Apply(read);
     }
 
+    void WatchFiles()
+    {
+        if (RunNowForTests || watched == LogPath + "|" + RequestPath) return;
+        watched = LogPath + "|" + RequestPath;
+        StopWatching();
+        foreach (var path in new[] { LogPath, RequestPath }.Where(p => p != "").Distinct(StringComparer.OrdinalIgnoreCase))
+            try
+            {
+                var w = new FileSystemWatcher(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFileName(path)) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size };
+                void Changed() => Post(() => { changedTimer.Stop(); changedTimer.Start(); });
+                w.Changed += (s, e) => Changed(); w.Created += (s, e) => Changed(); w.Renamed += (s, e) => Changed();
+                watchers.Add(w);
+                w.EnableRaisingEvents = true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException) { }   // the folder isn't there: the 15 s check goes on
+    }
+
+    void StopWatching()
+    {
+        foreach (var w in watchers) w.Dispose();
+        watchers.Clear();
+    }
+
     void ReadAgainIfAsked()
     {
         if (!reloadAgain || IsDisposed) return;
@@ -351,7 +394,13 @@ public class DatabaseForm : GlassForm
         catch (InvalidOperationException) { }   // closed meanwhile (ObjectDisposedException is one too)
     }
 
-    static string Problem(Exception ex, string path) => ex switch
+    static string Problem(Exception ex, string path)
+    {
+        if (ex is not (IOException or UnauthorizedAccessException)) ErrorLog.Write(ex, "Reading a workbook");   // a file being synced or moved is no fault
+        return ProblemText(ex, path);
+    }
+
+    static string ProblemText(Exception ex, string path) => ex switch
     {
         UserError u => u.Message,
         FileNotFoundException => $"{Path.GetFileName(path)} is not there (is OneDrive still syncing it?).",
@@ -374,6 +423,7 @@ public class DatabaseForm : GlassForm
         else if (RequestPath == "") Requests = null;
         requestProblem = read.RequestProblem;
         RefreshOverlay();
+        WatchFiles();
 
         if (Log != null)
             for (int f = 0; f < JumperLog.Fields.Length; f++) grid.Columns[f].HeaderText = Log.Heading(f);
@@ -388,7 +438,7 @@ public class DatabaseForm : GlassForm
         ApplyRequestFilter(chosenRequest);
         var problems = new[] { logProblem, requestProblem }.Where(p => p != null).ToList();
         if (problems.Count > 0)
-            Say((Log != null || Requests != null ? $"Showing the lists read at {(Log?.Book.ReadAt ?? Requests.Book.ReadAt):HH:mm:ss}. " : "") + string.Join(" ", problems), true);
+            Say((Log != null || Requests != null ? $"Showing the lists read at {((logProblem != null ? Log?.Book : Requests?.Book) ?? Log?.Book ?? Requests.Book).ReadAt:HH:mm:ss}. " : "") + string.Join(" ", problems), true);
         else if (!flushing && status.ForeColor != Theme.Danger) Say(Hint());
     }
 
@@ -473,10 +523,13 @@ public class DatabaseForm : GlassForm
         foreach (var field in new[] { JumperLog.Dept, JumperLog.Type, JumperLog.Status })
         {
             var col = (DataGridViewComboBoxColumn)grid.Columns[field];
+            // the column's own list in Excel first, in its order; then the other values in use (a cell can only show a listed one)
+            var offered = Log.Sheet.Columns.ElementAtOrDefault(Log.Cols[field])?.Choices ?? new List<string>();
             var values = new SortedSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < Log.Count; i++) { var v = ShownValue(i, field, out _); if (v != "") values.Add(v); }
+            values.ExceptWith(offered);
             col.Items.Clear();
-            foreach (var v in values.OrderBy(v => v, StringComparer.CurrentCultureIgnoreCase)) col.Items.Add(v);
+            foreach (var v in offered.Concat(values.OrderBy(v => v, StringComparer.CurrentCultureIgnoreCase))) col.Items.Add(v);
         }
     }
 
@@ -712,12 +765,13 @@ public class DatabaseForm : GlassForm
             UseWaitCursor = false;
             UpdateButtons();
             if (error == null) { done(result); return; }
+            bool logged = ErrorLog.Write(error, "Changing a workbook");
             var message = error switch
             {
                 UserError u => u.Message,
                 StillWorkingException w => w.Message + " Don't try again yet: wait a minute, then look in the Jumper log for the new rows (choose Workbooks… or reopen the Database window to read it again).",
                 LockedException l => l.Message + " Nothing was changed; try again in a moment.",
-                _ => "The workbook could not be changed: " + error.Message,
+                _ => "The workbook could not be changed: " + error.Message + (logged ? " The details are in the error log (Help → About Card Studio)." : ""),
             };
             Say(message, true);
             Msg.Error(this, message);
@@ -884,7 +938,7 @@ public class DatabaseForm : GlassForm
             var done = rows.Where(r => r >= 0 && r < positions.Count).Select(r => positions[r]).ToList();
             if (done.Count == 0) return;
             try { Pending.Add(JumperWork.PrintedChanges(log, req, done, DateTime.Today)); }
-            catch (Exception ex) { Msg.Error(this, $"The cards printed, but could not be noted as issued: {ex.Message}\n\nMark them {Jumpers.Issued} in Excel: {string.Join(", ", done.Take(8).Select(log.SerialAt))}{(done.Count > 8 ? $" and {done.Count - 8} more" : "")}."); return; }
+            catch (Exception ex) { ErrorLog.Write(ex, "Marking tags issued"); Msg.Error(this, $"The cards printed, but could not be noted as issued: {ex.Message}\n\nMark them {Jumpers.Issued} in Excel: {string.Join(", ", done.Take(8).Select(log.SerialAt))}{(done.Count > 8 ? $" and {done.Count - 8} more" : "")}."); return; }
             marked += done.Count;
             RefreshOverlay();
             grid.Invalidate(); requestGrid.Invalidate();
@@ -946,7 +1000,7 @@ public class DatabaseForm : GlassForm
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (grid.IsCurrentCellInEditMode) grid.EndEdit();
-        refreshTimer.Stop(); retryTimer.Stop();
+        refreshTimer.Stop(); retryTimer.Stop(); changedTimer.Stop(); StopWatching();
         base.OnFormClosing(e);
     }
 }

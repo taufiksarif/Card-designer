@@ -150,7 +150,7 @@ public class LibraryForm : GlassForm
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         foreach (var file in dlg.FileNames)
             try { status.Text = $"“{Library.AddFont(file)}” added. It is in every font list now."; }
-            catch (Exception ex) { status.Text = $"{Path.GetFileName(file)}: {ex.Message}"; }
+            catch (Exception ex) { ErrorLog.Write(ex, "Add font"); status.Text = $"{Path.GetFileName(file)}: {ex.Message}"; }
         Build();
     }
 

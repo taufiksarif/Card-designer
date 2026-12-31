@@ -22,6 +22,7 @@ static class SelfTest
 
     public static int Run(string[] args)
     {
+        ErrorLog.TestMode = true;   // never the real error log
         Pending.BackgroundAllowed = false;   // tests write workbooks only where they say so, never from the main window's timer
         try
         {
@@ -30,6 +31,13 @@ static class SelfTest
                 case "--selftest" when args.Length >= 2: return Tests(args[1]);
                 case "--shots" when args.Length >= 2: return Shots(args[1], args.Length > 2 ? args[2] : null);
                 case "--interact" when args.Length >= 2: return Interact(args[1]);
+                case "--typing" when args.Length >= 2:
+                    Msg.Silent = true;
+                    Directory.CreateDirectory(args[1]);
+                    Storage.OverrideDir = Path.Combine(args[1], "data");
+                    SelfTestTyping.Run(args[1], Check);
+                    File.WriteAllLines(Path.Combine(args[1], "typing.log"), Log);
+                    return failures == 0 ? 0 : 1;
                 case "--probe" when args.Length >= 2: return Probe(args[1]);
                 case "--bench" when args.Length >= 2: return Bench(args[1]);
                 case "--excel" when args.Length >= 4: return ExcelTest.Run(args[1], args[2], args[3]);
@@ -63,6 +71,8 @@ static class SelfTest
             Check(faint.Count == 0, $"text is readable (4.5:1) in the {mode} theme" + (faint.Count == 0 ? "" : ": " + string.Join("; ", faint)));
         }
         Theme.Init(themeBefore);
+
+        SelfTestExcel.ErrorLogChecks(dir, Check);
 
         // ── Model and file format ──
         var jumper = Templates.JumperTagForTests();
@@ -496,6 +506,8 @@ static class SelfTest
                 new Model.Excel.Xlsx.WSheet("Responses", JumperFixtures.RequestHeaders, new List<object[]> { JumperFixtures.Request(7, new DateTime(2026, 12, 1), "Ann", 1.0, "Service", "", 1, 0, 0, "") }, Table: "Jumpers"),
             });
             Check(JumperRequests.Load(twoReq, fw).Sheet.Name == "Responses", "with two sheets that have an Id column, the requests are the Jumpers table");
+
+            SelfTestExcel.Run(jdir, Check);
 
             // Check workbooks
             Fresh();
@@ -1604,6 +1616,7 @@ static class SelfTest
         Check(saved.Elements[0].Any(e => e.Text == "Lift Tag"), "the saved design has the changes");
         main.Close();
         foreach (var m in Msg.Shown) Log.Add("MESSAGE " + m.Replace('\n', ' '));
+        SelfTestTyping.Run(dir, Check);
         Log.Add(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
         File.WriteAllLines(Path.Combine(dir, "interact.log"), Log);
         return failures == 0 ? 0 : 1;
@@ -1896,7 +1909,7 @@ static class SelfTest
     static float FindUnit(CardCanvas c) => (float)typeof(CardCanvas).GetProperty("UnitX", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(c);
     static void SwitchSideForTest(MainForm m, int side) { typeof(MainForm).GetMethod("SwitchSide", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(m, new object[] { side }); Application.DoEvents(); }
 
-    static IEnumerable<T> FindAll<T>(Control root) where T : Control
+    internal static IEnumerable<T> FindAll<T>(Control root) where T : Control
     {
         foreach (Control c in root.Controls)
         {

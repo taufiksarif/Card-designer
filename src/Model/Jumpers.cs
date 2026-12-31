@@ -24,9 +24,12 @@ public static class Jumpers
     public static XBook ReadBook(string path, string key, IBookWriter writer)
     {
         if (string.IsNullOrWhiteSpace(path)) throw new UserError("No workbook is chosen.");
+        CloudFiles.KeepWorkbook(path);
         var disk = Xlsx.Read(path, key);
         XBook live = null;
         try { live = writer?.ReadLive(path, disk, key); } catch { }
+        // while Excel has it open its changes may not be in the file yet: judged once it is closed
+        if (live == null && !ExcelWriter.IsOpenInExcel(path)) WrittenCells.Check(path, disk);
         return live ?? disk;
     }
 
@@ -119,9 +122,14 @@ public sealed class JumperLog
             .OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
-    /// <summary>A value as the column already spells it (most often), e.g. "Issued", or as given.</summary>
+    /// <summary>The values to offer: the column's own drop-down list in Excel when it has one (its spelling is what
+    /// Excel accepts), else the values used in it.</summary>
+    public List<string> Offered(int field) => Cols[field] >= 0 && Sheet.Columns[Cols[field]].Choices is { Count: > 0 } list ? list : Choices(field);
+
+    /// <summary>A value as the column's Excel list spells it, else as the column already spells it (most often), e.g.
+    /// "Issued", or as given.</summary>
     public string Spelling(int field, string value) =>
-        Choices(field).FirstOrDefault(c => string.Equals(c, value, StringComparison.OrdinalIgnoreCase)) ?? value;
+        Offered(field).Concat(Choices(field)).FirstOrDefault(c => string.Equals(c, value, StringComparison.OrdinalIgnoreCase)) ?? value;
 
     // ── Filtering ──
 
@@ -267,6 +275,7 @@ public sealed class JumperRequests
     {
         var col = Sheet.Col(StatusHeading);
         if (col < 0) return value;
+        if (Sheet.Columns[col].Choices?.FirstOrDefault(c => string.Equals(c, value, StringComparison.OrdinalIgnoreCase)) is { } listed) return listed;
         return Rows.Select(r => Cells.Canon(r.Values[col])).Where(v => string.Equals(v, value, StringComparison.OrdinalIgnoreCase))
             .GroupBy(v => v, StringComparer.Ordinal).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault() ?? value;
     }
@@ -328,6 +337,8 @@ public static class Pending
         public string Value = "";
         public bool IsDate;
         public DateTime Added = DateTime.Now;
+        /// <summary>Only in <see cref="WrittenCells"/>: what the cell held before.</summary>
+        internal List<string> Before;
         public object Typed => IsDate && DateTime.TryParseExact(Value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : Value;
         public bool SameCell(Item o) => string.Equals(Path, o.Path, StringComparison.OrdinalIgnoreCase) && Cells.Same(Sheet, o.Sheet) && Cells.KeyOf(Key) == Cells.KeyOf(o.Key) && Cells.Same(Column, o.Column);
         public string CellId => $"{System.IO.Path.GetFullPath(Path).ToLowerInvariant()}|{Cells.Heading(Sheet).ToLowerInvariant()}|{Cells.KeyOf(Key)}|{Cells.Heading(Column).ToLowerInvariant()}";
@@ -348,42 +359,48 @@ public static class Pending
         Value = Cells.Canon(value), IsDate = value is DateTime,
     };
 
-    public static List<Item> Load()
+    public static List<Item> Load() { lock (gate) return LoadFrom(FilePath); }
+
+    internal static List<Item> LoadFrom(string file)
     {
-        lock (gate)
+        try
         {
-            try
-            {
-                if (!File.Exists(FilePath)) return new List<Item>();
-                var list = new List<Item>();
-                if (JsonNode.Parse(File.ReadAllText(FilePath)) is JsonArray a)
-                    foreach (var n in a.OfType<JsonObject>())
+            if (!File.Exists(file)) return new List<Item>();
+            var list = new List<Item>();
+            if (JsonNode.Parse(File.ReadAllText(file)) is JsonArray a)
+                foreach (var n in a.OfType<JsonObject>())
+                {
+                    static string S(JsonNode x) => x is JsonValue v && v.TryGetValue(out string s) ? s : "";
+                    list.Add(new Item
                     {
-                        static string S(JsonNode x) => x is JsonValue v && v.TryGetValue(out string s) ? s : "";
-                        list.Add(new Item
-                        {
-                            Path = S(n["path"]), Sheet = S(n["sheet"]), KeyHeading = S(n["keyHeading"]), Key = S(n["key"]), Column = S(n["column"]),
-                            Was = S(n["was"]), Value = S(n["value"]), IsDate = n["isDate"] is JsonValue dv && dv.TryGetValue(out bool b) && b,
-                            Added = DateTime.TryParse(S(n["added"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t : DateTime.Now,
-                        });
-                    }
-                return list;
-            }
-            catch { return new List<Item>(); }
+                        Path = S(n["path"]), Sheet = S(n["sheet"]), KeyHeading = S(n["keyHeading"]), Key = S(n["key"]), Column = S(n["column"]),
+                        Was = S(n["was"]), Value = S(n["value"]), IsDate = n["isDate"] is JsonValue dv && dv.TryGetValue(out bool b) && b,
+                        Added = DateTime.TryParse(S(n["added"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t : DateTime.Now,
+                        Before = n["before"] is JsonArray ba ? ba.Select(S).ToList() : null,
+                    });
+                }
+            return list;
         }
+        catch { return new List<Item>(); }
     }
 
-    static void Save(List<Item> list)
+    static void Save(List<Item> list) => SaveTo(FilePath, list);
+
+    internal static void SaveTo(string file, List<Item> list)
     {
         var a = new JsonArray();
         foreach (var i in list)
-            a.Add(new JsonObject
+        {
+            var o = new JsonObject
             {
                 ["path"] = i.Path, ["sheet"] = i.Sheet, ["keyHeading"] = i.KeyHeading, ["key"] = i.Key, ["column"] = i.Column,
                 ["was"] = i.Was, ["value"] = i.Value, ["isDate"] = i.IsDate, ["added"] = i.Added.ToString("o", CultureInfo.InvariantCulture),
-            });
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FilePath));
-        Storage.WriteAtomic(FilePath, a.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            };
+            if (i.Before != null) o["before"] = new JsonArray(i.Before.Select(b => (JsonNode)JsonValue.Create(b)).ToArray());
+            a.Add(o);
+        }
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file));
+        Storage.WriteAtomic(file, a.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     /// <summary>Adds changes (saved at once). A newer change to a cell already waiting replaces its value and keeps
@@ -445,6 +462,7 @@ public static class Pending
                 }
                 catch (Exception ex)
                 {
+                    ErrorLog.Write(ex, "Writing a workbook");
                     // anything else: the changes stay waiting and the other workbooks are still written
                     res.Waiting += items.Count;
                     res.Problems.Add($"{System.IO.Path.GetFileName(items[0].Path)} could not be written: {ex.Message} {items.Count} change{(items.Count == 1 ? "" : "s")} will be tried again.");
@@ -484,6 +502,7 @@ public static class Pending
                     }
                 }
                 foreach (var (e, _) in w.Written) { done.Add(ItemOf(e)); res.Written++; ownWrites[ItemOf(e).CellId] = Cells.Canon(e.Value); }
+                WrittenCells.Remember(w.Written.Select(x => ItemOf(x.Edit)));
                 foreach (var (e, now) in w.Conflicts) { done.Add(ItemOf(e)); res.Problems.Add($"{e.Key} {e.Column}: someone changed it to “{now}” in Excel, so “{Cells.Canon(e.Value)}” was not written."); }
                 foreach (var e in w.Missing) { done.Add(ItemOf(e)); res.Problems.Add($"{e.Key}: {(e.Column)} could not be found in {System.IO.Path.GetFileName(items[0].Path)} (row or heading gone)."); }
                 foreach (var e in w.Duplicates) { done.Add(ItemOf(e)); res.Problems.Add($"{e.Key} is on two rows, so its {e.Column} was not written: correct it in Excel."); }
@@ -508,17 +527,102 @@ public static class Pending
     /// window, so changes go in while the Database window is closed too). <paramref name="done"/> runs on that thread.</summary>
     public static void FlushInBackground(IBookWriter writer, Action<Result> done = null)
     {
-        if (!BackgroundAllowed || Load().Count == 0 || Interlocked.CompareExchange(ref backgroundFlush, 1, 0) != 0) return;
+        if (!BackgroundAllowed || (Load().Count == 0 && !WrittenCells.Any) || Interlocked.CompareExchange(ref backgroundFlush, 1, 0) != 0) return;
         Task.Run(() =>
         {
-            try { var r = Flush(writer); done?.Invoke(r); }
-            catch { }
+            try
+            {
+                WrittenCells.CheckAll();   // a change Excel lost waits again
+                if (Load().Count == 0) return;
+                var r = Flush(writer); done?.Invoke(r);
+            }
+            catch (Exception ex) { ErrorLog.Write(ex, "Waiting changes"); }
             finally { Interlocked.Exchange(ref backgroundFlush, 0); }
         });
     }
 
     public static string Describe(Result r) =>
         r.Problems.Count == 0 ? (r.Note ?? "") : string.Join(" ", r.Problems.Take(4)) + (r.Problems.Count > 4 ? $" (and {r.Problems.Count - 4} more)" : "");
+}
+
+/// <summary>
+/// The cells this app changed and has not yet seen in the workbook file, with what they held before ("Card Studio
+/// Data\Database\written.json"). A file that shows the old value again has lost the change (Excel closed without saving,
+/// an older copy won in OneDrive): it goes back to the waiting changes. Any other value is someone's own: left alone.
+/// </summary>
+public static class WrittenCells
+{
+    public static string FilePath => System.IO.Path.Combine(Storage.DataDir, "Database", "written.json");
+    static readonly object gate = new();
+
+    public static bool Any { get { lock (gate) return Pending.LoadFrom(FilePath).Count > 0; } }
+
+    public static void Remember(IEnumerable<Pending.Item> written)
+    {
+        lock (gate)
+        {
+            var list = Pending.LoadFrom(FilePath);
+            bool changed = list.RemoveAll(i => DateTime.Now - i.Added > TimeSpan.FromDays(30)) > 0;
+            foreach (var w in written)
+            {
+                var old = list.Find(o => o.SameCell(w));
+                var before = new List<string>(old?.Before ?? new List<string>());
+                if (old != null) before.Add(old.Value);
+                before.Add(w.Was);
+                before.RemoveAll(b => b == w.Value);
+                if (before.Count == 0) continue;
+                if (old != null) list.Remove(old);
+                list.Add(new Pending.Item
+                {
+                    Path = w.Path, Sheet = w.Sheet, KeyHeading = w.KeyHeading, Key = w.Key, Column = w.Column, Was = w.Was, Value = w.Value, IsDate = w.IsDate,
+                    Before = before.Distinct().ToList(),
+                });
+                changed = true;
+            }
+            if (changed) Pending.SaveTo(FilePath, list);
+        }
+    }
+
+    /// <summary>Compares the remembered cells with the workbook file as it is now. Returns how many changes were lost
+    /// (they wait to be written again).</summary>
+    public static int Check(string path, XBook disk)
+    {
+        lock (gate)
+        {
+            var list = Pending.LoadFrom(FilePath);
+            var lost = new List<Pending.Item>();
+            bool changed = false;
+            foreach (var i in list.Where(i => string.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                var sheet = disk.Sheets.FirstOrDefault(s => Cells.Same(s.Name, i.Sheet) && Cells.Same(s.KeyHeading, i.KeyHeading));
+                if (sheet == null) continue;
+                var rows = sheet.Rows.Where(r => r.Key == Cells.KeyOf(i.Key)).ToList();
+                if (rows.Count == 0) continue;
+                int col = sheet.Col(i.Column);
+                var now = col < 0 ? null : Cells.Canon(rows[0].Values[col]);
+                if (now != null && rows.Count == 1 && now != i.Value && i.Before?.Contains(now) == true)
+                    lost.Add(new Pending.Item { Path = i.Path, Sheet = i.Sheet, KeyHeading = i.KeyHeading, Key = i.Key, Column = i.Column, Was = now, Value = i.Value, IsDate = i.IsDate });
+                list.Remove(i);
+                changed = true;
+            }
+            // a newer change to the cell is waiting already: that one counts
+            var waiting = Pending.Load();
+            lost.RemoveAll(l => waiting.Any(l.SameCell));
+            if (lost.Count > 0) Pending.Add(lost);
+            if (changed) Pending.SaveTo(FilePath, list);
+            return lost.Count;
+        }
+    }
+
+    /// <summary>Checks every workbook with remembered cells, unless Excel on this PC has it open.</summary>
+    public static void CheckAll()
+    {
+        List<(string Path, string Key)> books;
+        lock (gate) books = Pending.LoadFrom(FilePath).Select(i => (i.Path, i.KeyHeading)).Distinct().ToList();
+        foreach (var (path, key) in books)
+            if (!ExcelWriter.IsOpenInExcel(path))
+                try { Check(path, Xlsx.Read(path, key)); } catch (Exception ex) when (ex is IOException or UserError or InvalidDataException or UnauthorizedAccessException) { }   // next time
+    }
 }
 
 /// <summary>Making tags, marking printed tags issued and checking the workbooks: what the Database page does.</summary>
@@ -544,7 +648,12 @@ public static class JumperWork
                 [log.Heading(JumperLog.Dept)] = r.Dept, [log.Heading(JumperLog.Type)] = r.Type, [log.Heading(JumperLog.Status)] = status,
             }).ToList();
             var res = writer.Append(logPath, log.Sheet.Name, log.Heading(JumperLog.Serial), dicts, log.Cols[JumperLog.No] >= 0 ? log.Heading(JumperLog.No) : null);
-            if (res.Taken.Count == 0) { note = res.Note; return serials; }
+            if (res.Taken.Count == 0)
+            {
+                note = res.Altered.Count == 0 ? res.Note
+                    : string.Join(" ", new[] { res.Note, $"Excel stored {string.Join(", ", res.Altered.Take(4))}{(res.Altered.Count > 4 ? $" and {res.Altered.Count - 4} more" : "")} differently from what was asked: check {(res.Altered.Count == 1 ? "it" : "them")} in the Jumper log." }.Where(s => s != null));
+                return serials;
+            }
         }
         throw new UserError("Those serials were just taken on another computer. Try again: the next free serials will be used.");
     }
@@ -626,7 +735,8 @@ public static class JumperWork
         var logName = System.IO.Path.GetFileName(log.Path);
         foreach (var d in log.Sheet.Duplicates)
             list.Add(new Issue { Kind = "Serial on two rows", Where = d, Detail = $"Rows {string.Join(", ", log.Rows.Where(r => r.Key == d).Select(r => r.Number))} of {logName}. Correct one of them in Excel; the app won't write to either." });
-        foreach (var e in log.Rows.Where(r => r.Key == "")) list.Add(new Issue { Kind = "No serial", Where = $"Row {e.Number}", Detail = $"A row of {logName} without a Serial Number." });
+        // (a row with nothing but its No is one prepared for later)
+        foreach (var e in log.Rows.Where(r => r.Key == "" && Enumerable.Range(0, r.Values.Length).Any(c => c != log.Cols[JumperLog.No] && Cells.Canon(r.Values[c]) != ""))) list.Add(new Issue { Kind = "No serial", Where = $"Row {e.Number}", Detail = $"A row of {logName} without a Serial Number." });
 
         if (log.Cols[JumperLog.No] >= 0)
             for (int i = 0; i < log.Count; i++)
@@ -645,15 +755,17 @@ public static class JumperWork
         {
             if (log.Cols[field] < 0) continue;
             var choices = log.Choices(field);
+            var inExcel = log.Sheet.Columns[log.Cols[field]].Choices ?? new List<string>();
             for (int i = 0; i < log.Count; i++)
             {
                 var v = log.Text(i, field);
                 if (v == "" || log.Rows[i].Key == "" || log.Sheet.Duplicates.Contains(log.Rows[i].Key)) continue;
-                var best = choices.First(c => string.Equals(c, v, StringComparison.OrdinalIgnoreCase));
+                var listed = inExcel.Contains(v) ? v : inExcel.FirstOrDefault(c => string.Equals(c, v, StringComparison.OrdinalIgnoreCase));
+                var best = listed ?? choices.First(c => string.Equals(c, v, StringComparison.OrdinalIgnoreCase));
                 if (best == v) continue;
                 list.Add(new Issue
                 {
-                    Kind = $"{log.Heading(field)} spelled another way", Where = log.SerialAt(i), Detail = $"“{v}” → “{best}”, as most rows spell it.",
+                    Kind = $"{log.Heading(field)} spelled another way", Where = log.SerialAt(i), Detail = $"“{v}” → “{best}”, as {(listed != null ? "its drop-down list in Excel spells it" : "most rows spell it")}.",
                     Fix = Pending.Make(log.Path, log.Sheet, log.Heading(JumperLog.Serial), log.SerialAt(i), log.Heading(field), log.Raw(i, field), best),
                 });
             }

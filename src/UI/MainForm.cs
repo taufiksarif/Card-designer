@@ -548,7 +548,7 @@ public class MainForm : GlassForm
 
     void SaveFinished(int version, Exception error)
     {
-        if (error != null) { ShowSaveState(false, error.Message); return; }
+        if (error != null) { ErrorLog.Write(error, "Autosave"); ShowSaveState(false, error.Message); return; }
         if (version == saveVersion && !saveTimer.Enabled) ShowSaveState(true, null);   // a newer change isn't saved yet
     }
 
@@ -567,7 +567,7 @@ public class MainForm : GlassForm
         try { saveChain.Wait(); } catch { }
         ++saveVersion;
         try { Storage.SaveCurrent(project); ShowSaveState(true, null); return true; }
-        catch (Exception ex) { ShowSaveState(false, ex.Message); return false; }
+        catch (Exception ex) { ErrorLog.Write(ex, "Autosave"); ShowSaveState(false, ex.Message); return false; }
     }
 
     void ShowStorageNote(string text)
@@ -1464,7 +1464,7 @@ public class MainForm : GlassForm
             Edit(null, () => FaceFit.Apply(el, project, face.Value, img.Width, img.Height), rebuild: true);
             return true;
         }
-        catch (Exception ex) { if (!quiet) Msg.Error(this, "The face could not be found: " + ex.Message); return false; }
+        catch (Exception ex) { if (quiet) ErrorLog.Write(ex, "Fit the face"); else Msg.Unexpected(this, ex, "Fit the face", "The face could not be found: "); return false; }
         finally { UseWaitCursor = false; }
     }
 
@@ -1476,7 +1476,7 @@ public class MainForm : GlassForm
             Library.AddPicture(el.Src, el.DisplayName);
             Msg.Info(this, $"“{el.DisplayName}” is in the library now: Add → Library inserts it in any design.");
         }
-        catch (Exception ex) { Msg.Error(this, "The picture could not be added: " + ex.Message); }
+        catch (Exception ex) { Msg.Unexpected(this, ex, "Add to library", "The picture could not be added: "); }
     }
 
     /// <summary>Keeps a copy of a user font inside the design (once), so the design prints the same anywhere.</summary>
@@ -1499,7 +1499,7 @@ public class MainForm : GlassForm
             Edit(null, () => { el.Font = family + ", sans-serif"; KeepFontInDesign(family); }, rebuild: true);
             RebuildProperties(true);
         }
-        catch (Exception ex) { Msg.Error(this, "That font can't be used: " + ex.Message); RebuildProperties(true); }
+        catch (Exception ex) { Msg.Unexpected(this, ex, "Add font", "That font can't be used: "); RebuildProperties(true); }
     }
 
     /// <summary>Colour and width of an outline (text, shape) or border (picture frame); width 0 means none.</summary>
@@ -1572,7 +1572,7 @@ public class MainForm : GlassForm
         using var dlg = new SaveFileDialog { Filter = "Card Studio projects|*.json", FileName = Templates.SafeFileName(project.Name) + ".json", Title = "Save project" };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try { File.WriteAllText(dlg.FileName, ProjectFile.ToJson(project)); Versions.Keep(project, "Saved as " + Path.GetFileName(dlg.FileName)); }
-        catch (Exception ex) { Msg.Error(this, "The project could not be saved:\n" + ex.Message); }
+        catch (Exception ex) { Msg.Unexpected(this, ex, "Save project", "The project could not be saved:\n"); }
     }
 
     void OpenTemplates()
@@ -1661,7 +1661,11 @@ public class MainForm : GlassForm
         base.OnShown(e);
         canvas.Focus();
         RecoverPrintingRun();
-        pendingTimer.Tick += (s, a) => Pending.FlushInBackground(Jumpers.Writer);
+        pendingTimer.Tick += (s, a) =>
+        {
+            Pending.FlushInBackground(Jumpers.Writer);
+            foreach (var book in new[] { settings.ThisPc.LogBook, settings.ThisPc.RequestBook }) CloudFiles.KeepWorkbook(book);
+        };
         pendingTimer.Start();
         Pending.FlushInBackground(Jumpers.Writer);   // changes left waiting when Card Studio last closed
     }
@@ -1888,6 +1892,14 @@ static class Msg
     }
     public static void Info(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Information, DialogResult.OK);
     public static void Error(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.OK, MessageBoxIcon.Warning, DialogResult.OK);
+    /// <summary>An error nobody expected: shown, and written to the error log. <paramref name="where"/> is what the app
+    /// was doing; <paramref name="lead"/> says it to the person.</summary>
+    public static void Unexpected(IWin32Window owner, Exception ex, string where, string lead = "Something went wrong:\n\n")
+    {
+        bool written = ErrorLog.Write(ex, where);
+        var place = Application.OpenForms.OfType<MainForm>().Any() ? "Help → About Card Studio → Error log" : ErrorLog.FilePath;
+        Error(owner, lead + ex.Message + (written ? $"\n\nThe details are in the error log ({place}). Send that file with your question." : ""));
+    }
     public static bool Confirm(IWin32Window owner, string text, string title = "Card Studio") =>
         Show(owner, text, title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, DialogResult.OK) == DialogResult.OK;
     public static DialogResult YesNo(IWin32Window owner, string text) => Show(owner, text, "Card Studio", MessageBoxButtons.YesNo, MessageBoxIcon.Question, DialogResult.Yes);

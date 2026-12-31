@@ -1082,8 +1082,43 @@ public class NumBox : NumericUpDown
     }
 }
 
-/// <summary>A drop-down that only reacts to the mouse wheel while it is being edited.</summary>
+/// <summary>A drop-down that only reacts to the mouse wheel while it is being edited. One that can be typed in keeps what
+/// was typed: with suggestions on, Windows completes the text to a known name and marks it all whenever the box gets
+/// another size or other colours.</summary>
 public class ChoiceBox : ComboBox
 {
-    protected override void WndProc(ref Message m) { if (!WheelGuard.Redirect(this, ref m)) base.WndProc(ref m); }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint which);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, string text);
+    const int WM_SETTEXT = 0xC, WM_WINDOWPOSCHANGED = 0x47, WM_THEMECHANGED = 0x31A;
+    bool restoring;
+    bool Typeable => DropDownStyle != ComboBoxStyle.DropDownList && IsHandleCreated;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (WheelGuard.Redirect(this, ref m)) return;
+        if (m.Msg is not (WM_WINDOWPOSCHANGED or WM_THEMECHANGED) || restoring || !Typeable) { base.WndProc(ref m); return; }
+        var text = base.Text; int start = SelectionStart, length = SelectionLength;
+        base.WndProc(ref m);
+        if (!Focused) start = length = 0;
+        if (base.Text == text && SelectionStart == start && SelectionLength == length) return;
+        restoring = true;
+        // straight to the edit box inside: setting Text looks the name up in the list and takes its spelling
+        try { if (base.Text != text) SendMessage(GetWindow(Handle, 5 /* GW_CHILD */), WM_SETTEXT, IntPtr.Zero, text); Select(start, length); }
+        finally { restoring = false; }
+    }
+
+    protected override void OnTextChanged(EventArgs e)
+    {
+        if (restoring) return;   // to everyone else the text never changed
+        if (Focused && Typeable) DarkList.Look();
+        base.OnTextChanged(e);
+    }
+
+    // only the box someone is in may have marked text
+    public override string Text { get => base.Text; set { base.Text = value; Unmark(); } }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Unmark(); }
+    void Unmark() { if (Typeable && !Focused && SelectionLength > 0) Select(0, 0); }
+
+    // again each time Windows makes the box anew
+    protected override void OnHandleCreated(EventArgs e) { Native.DarkScroll(this, "CFD"); base.OnHandleCreated(e); Unmark(); }
 }

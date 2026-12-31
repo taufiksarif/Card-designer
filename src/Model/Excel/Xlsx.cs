@@ -102,6 +102,8 @@ public sealed class XColumn
     /// <summary>Every filled cell is a formula: left to Excel, never written.</summary>
     public bool Formula;
     public bool IsDate;
+    /// <summary>The values of the column's own drop-down list in Excel (Data Validation), in its order; null when it has none.</summary>
+    public List<string> Choices;
 }
 
 /// <summary>A row of a data sheet: its values in the order of <see cref="XSheet.Columns"/>.</summary>
@@ -153,11 +155,14 @@ public sealed class XBook
     {
         using var h = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         foreach (var s in Sheets)
+        {
+            foreach (var c in s.Columns) if (c.Choices != null) h.AppendData(Encoding.UTF8.GetBytes(string.Join("\u0002", c.Choices) + "\u0003"));
             foreach (var r in s.Rows)
             {
                 h.AppendData(Encoding.UTF8.GetBytes(r.Number + "\u0001"));
                 foreach (var v in r.Values) h.AppendData(Encoding.UTF8.GetBytes(Cells.Canon(v) + "\u0002"));
             }
+        }
         return Convert.ToHexString(h.GetHashAndReset());
     }
 }
@@ -253,6 +258,10 @@ public static class Xlsx
         }
 
         var book = new XBook { Path = path };
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in wb.Root.Element(M + "definedNames")?.Elements(M + "definedName") ?? Enumerable.Empty<XElement>()) names[(string)n.Attribute("name") ?? ""] = n.Value;
+        var lists = new ExcelLists(names);
+        var validated = new List<(XSheet Sheet, XDocument Doc)>();
         foreach (var sh in wb.Root.Element(M + "sheets")?.Elements(M + "sheet") ?? Enumerable.Empty<XElement>())
         {
             var rid = (string)sh.Attribute(R + "id");
@@ -288,6 +297,9 @@ public static class Xlsx
                 foreach (var rel in srels.Root.Elements(PR + "Relationship").Where(e => ((string)e.Attribute("Type") ?? "").EndsWith("/table")))
                     if (Part(Join(sheetDir, (string)rel.Attribute("Target"))) is { } t && Range((string)t.Root.Attribute("ref")) is { } rg)
                         tables.Add(((string)t.Root.Attribute("displayName") ?? (string)t.Root.Attribute("name"), rg.R1, rg.C1, rg.R2, rg.C2, (int?)t.Root.Attribute("totalsRowCount") ?? 0));
+
+            lists.Add((string)sh.Attribute("name") ?? "", (r, c) => grid.TryGetValue(r, out var cs) && cs.TryGetValue(c, out var v) ? v.V : null,
+                grid.Count == 0 ? 0 : grid.Keys.Last(), tables.Select(t => (t.Name, t.R1, t.C1, t.R2 - t.Totals, t.C2)).ToList());
 
             var sheet = new XSheet { Name = (string)sh.Attribute("name") ?? "", KeyHeading = keyHeading };
             string HeadingAt(int r, int c) => grid.TryGetValue(r, out var cs) && cs.TryGetValue(c, out var v) ? Cells.Heading(Cells.Canon(v.V)) : "";
@@ -341,7 +353,10 @@ public static class Xlsx
             }
             sheet.Finish();
             book.Sheets.Add(sheet);
+            validated.Add((sheet, doc));
         }
+        // last, as a list may be on a sheet further on
+        foreach (var (sheet, doc) in validated) lists.Fill(sheet, doc);
         return book;
     }
 
@@ -399,11 +414,11 @@ public static class Xlsx
 
     // ── Writing small workbooks (tests, and a fake writer that behaves like Excel saving the file) ──
 
-    public sealed record WSheet(string Name, IList<string> Headers, IList<object[]> Rows, string Table = null, int HeaderRow = 1, string Title = null);
+    public sealed record WSheet(string Name, IList<string> Headers, IList<object[]> Rows, string Table = null, int HeaderRow = 1, string Title = null, IList<(string Cells, string Formula)> Lists = null);
 
     /// <summary>Writes a plain workbook: each sheet's headings in <see cref="WSheet.HeaderRow"/> (an optional title
     /// above), its rows under them, optionally as an Excel table. Dates get a date format.</summary>
-    public static void Write(string path, IList<WSheet> sheets, bool date1904 = false)
+    public static void Write(string path, IList<WSheet> sheets, bool date1904 = false, Dictionary<string, string> names = null)
     {
         static string X(string s) => SecurityElement.Escape(s);
         static string Inline(string text) => $"<is><t xml:space=\"preserve\">{X(text.Replace("\n", "\r\n"))}</t></is>";
@@ -441,18 +456,19 @@ public static class Xlsx
                 x.Append("</row>");
             }
             x.Append("</sheetData>");
+            var lists = sh.Lists == null ? "" : $"<dataValidations count=\"{sh.Lists.Count}\">" + string.Concat(sh.Lists.Select(l => $"<dataValidation type=\"list\" allowBlank=\"1\" sqref=\"{l.Cells}\"><formula1>{X(l.Formula)}</formula1></dataValidation>")) + "</dataValidations>";
             int lastRow = sh.HeaderRow + Math.Max(1, sh.Rows.Count);
             var refText = $"A{sh.HeaderRow}:{ColumnName(sh.Headers.Count)}{lastRow}";
             if (sh.Table != null)
             {
                 tableNo++;
-                x.Append("<tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts>");
+                x.Append(lists + "<tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts>");
                 parts[$"xl/worksheets/_rels/sheet{s + 1}.xml.rels"] = head + $"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" Target=\"../tables/table{tableNo}.xml\"/></Relationships>";
                 var cols = string.Concat(sh.Headers.Select((h, i) => $"<tableColumn id=\"{i + 1}\" name=\"{X(h)}\"/>"));
                 parts[$"xl/tables/table{tableNo}.xml"] = head + $"<table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\"{tableNo}\" name=\"{X(sh.Table)}\" displayName=\"{X(sh.Table)}\" ref=\"{refText}\" totalsRowShown=\"0\"><autoFilter ref=\"{refText}\"/><tableColumns count=\"{sh.Headers.Count}\">{cols}</tableColumns><tableStyleInfo name=\"TableStyleMedium2\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/></table>";
                 types.Append($"<Override PartName=\"/xl/tables/table{tableNo}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml\"/>");
             }
-            else x.Append($"<autoFilter ref=\"{refText}\"/>");
+            else x.Append($"<autoFilter ref=\"{refText}\"/>" + lists);
             x.Append("</worksheet>");
             parts[$"xl/worksheets/sheet{s + 1}.xml"] = x.ToString();
             types.Append($"<Override PartName=\"/xl/worksheets/sheet{s + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
@@ -464,7 +480,7 @@ public static class Xlsx
         parts["[Content_Types].xml"] = types.ToString();
         parts["_rels/.rels"] = head + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
         parts["xl/workbook.xml"] = head + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
-            + (date1904 ? "<workbookPr date1904=\"1\"/>" : "<workbookPr/>") + $"<sheets>{wbSheets}</sheets></workbook>";
+            + (date1904 ? "<workbookPr date1904=\"1\"/>" : "<workbookPr/>") + $"<sheets>{wbSheets}</sheets>{(names == null ? "" : "<definedNames>" + string.Concat(names.Select(n => $"<definedName name=\"{X(n.Key)}\">{X(n.Value)}</definedName>")) + "</definedNames>")}</workbook>";
         parts["xl/_rels/workbook.xml.rels"] = head + $"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{wbRels}</Relationships>";
         parts["xl/styles.xml"] = head + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"dd mmm yyyy hh:mm\"/></numFmts>"
             + "<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"

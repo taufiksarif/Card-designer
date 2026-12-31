@@ -212,6 +212,27 @@ static class ExcelTest
             var req3 = JumperRequests.Load(rp, null);
             Check(fl.Problems.Count == 0 && req3.Status(req3.Find(target.Key)) == req3.Spelling("Completed"), $"printing them makes them Issued and the request Completed ({Pending.Describe(fl)})");
 
+            // a table with prepared rows (numbered, nothing else) and Excel's own lists: the rows are filled first, then added
+            {
+                var pp = Path.Combine(dir, "excel-test-prepared.xlsx");
+                Xlsx.Write(pp, new[]
+                {
+                    new Xlsx.WSheet("Serial Number", JumperFixtures.LogHeaders, new List<object[]>
+                    {
+                        JumperFixtures.LogRow(1, "JTR54", "Ann", 1.0, "Service", "Pin Type", "Issued", null), JumperFixtures.LogRow(2, "JTR55", "Bo", 2.0, "Service", "Pin Type", "Issued", null),
+                        new object[] { 3.0, null, null, null, null, null, null, null }, new object[] { 4.0, null, null, null, null, null, null, null },
+                    }, Table: "Tags", Lists: SelfTestExcel.Lists),
+                    new Xlsx.WSheet("Data", new[] { "Kind", "Day" }, new List<object[]> { new object[] { "Pin Type", "Mon" }, new object[] { "Clip Type", "Tue" } }),
+                    new Xlsx.WSheet("States sheet", new[] { "State" }, new List<object[]> { new object[] { "Tag Created" }, new object[] { "Issued" } }, Table: "States"),
+                }, names: new() { ["Kinds"] = "Data!$A$2:$A$9" });
+                var put = JumperWork.AddRows(pp, Enumerable.Repeat(new JumperWork.NewRow("Di", "0042", "Service", "Clip Type"), 3).ToList(), null, w, out var putNote);
+                Xlsx.Forget(pp);
+                var pl = JumperLog.Load(pp, null);
+                Check(putNote == null && string.Join(",", pl.Rows.Select(r => $"{r.Number}:{r.Key}")) == "2:JTR54,3:JTR55,4:JTR56,5:JTR57,6:JTR58" && string.Join("", pl.Rows.Select(r => Cells.Canon(r.Values[0]))) == "12345",
+                    $"new tags fill the prepared rows of the table, then go under them ({string.Join(", ", pl.Rows.Select(r => $"row {r.Number} {r.Key} No {Cells.Canon(r.Values[0])}"))}) {putNote}");
+                Check(pl.Text(2, JumperLog.Status) == "Tag Created" && pl.Offered(JumperLog.Type).SequenceEqual(new[] { "Pin Type", "Clip Type" }), "the lists saved by Excel itself are read, and the Status is spelled as its list spells it");
+            }
+
             // open in Excel as a person would: typing not yet saved is read live, and a write goes into the open workbook
             w.Stop();
             Thread.Sleep(3000);

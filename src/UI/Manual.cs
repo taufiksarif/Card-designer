@@ -59,6 +59,6 @@ public static class Manual
     {
         if (TestMode) { OpenedForTests = topic ?? "start"; return; }
         try { Process.Start(new ProcessStartInfo(Write(topic)) { UseShellExecute = true }); }
-        catch (Exception ex) { Msg.Error(owner, "The user manual could not be opened: " + ex.Message); }
+        catch (Exception ex) { Msg.Unexpected(owner, ex, "User manual", "The user manual could not be opened: "); }
     }
 }
