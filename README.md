@@ -58,7 +58,7 @@ The exe has non-interactive test modes. Run them with a scratch folder, never yo
 
 - `CardStudio.exe --selftest <scratch dir>`: file format (including the web version's template), card numbering, QR and barcode encoding, rendering, storage, print checks, and a real 4-page print to PDF when Microsoft Print to PDF is installed. Writes `selftest.log`.
 - `CardStudio.exe --interact <scratch dir>`: drives the real window with mouse and key messages: select, drag, resize, rotate, undo/redo, typing, Delete, arrow keys, autosave. Writes `interact.log`.
-- `CardStudio.exe --shots <out dir>`: renders the main window (light, dark, Sunrise, Sunset, empty), the print dialog and the template window to PNG at 1366 × 728. With `CARDSTUDIO_SCALE=1.5` set, `--shots` and `--interact` run as on a 150 % display.
+- `CardStudio.exe --shots <out dir>`: renders the main window (light, dark, Sunrise, Sunset, empty), the print dialog and the template window to PNG at 1366 × 728, and lists anything cut off in `cut-off.txt`; add `light`, `dark`, `sunrise` or `sunset` for one theme only. With `CARDSTUDIO_SCALE=1.5` set, `--shots` and `--interact` run as on a 150 % display.
 - `CardStudio.exe --render <project.json> <out dir>`: draws both sides of a project at 300 DPI.
 - `CardStudio.exe --bench <scratch dir>`: times dragging, drawing a side, printing to PDF, the print preview and autosave on a busy design with two large photos.
 - `CardStudio.exe --make-icon <out.ico>`: redraws `src/Assets/CardStudio.ico` (sizes 16 to 256 px, each drawn on its own). The icon is drawn as vectors in `src/UI/AppIcon.cs`: the ID card artwork on its own, a rounded rectangle with nothing behind it.

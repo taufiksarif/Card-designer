@@ -648,7 +648,7 @@ public class CardCanvas : Control
         float ppm = PxPerMm, band = 16 * Dpi, gap = 4 * Dpi;
         var top = new RectangleF(o.X, o.Y - band - gap, size.Width, band);
         var left = new RectangleF(o.X - band - gap, o.Y, band, size.Height);
-        using var bg = new SolidBrush(Color.FromArgb(Theme.Dark ? 120 : 170, Theme.Surface));
+        using var bg = new SolidBrush(Theme.RulerFill);
         using var tick = new Pen(Color.FromArgb(160, Theme.Muted));
         using var fontBrush = new SolidBrush(Theme.Muted);
         var state = g.Save();

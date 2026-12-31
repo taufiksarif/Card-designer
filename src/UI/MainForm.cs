@@ -360,7 +360,7 @@ public class MainForm : GlassForm
 
         // Zoom sits in the status bar, so the toolbar keeps room for every Add button on narrow or scaled screens
         // (a 1920 × 1080 laptop at 150 % is only 1280 pixels wide at 100 %).
-        var status = new GlassCard { Dock = DockStyle.Bottom, Height = 44, Radius = 14, Padding = new Padding(0), Shadow = false };
+        var status = new GlassCard { Dock = DockStyle.Bottom, Height = 44, Strong = true, Radius = 14, Padding = new Padding(0), Shadow = false };
         dimensionLabel = new Caption("85.6 × 54 mm", Theme.SmallBold, Caption.Kind.Muted).At(16, 13);
         status.Controls.Add(dimensionLabel);
         var hint = new Caption("Click to select · drag to move (Shift: straight) · arrows nudge · Ctrl+D duplicate · Delete removes", Theme.Small, Caption.Kind.Muted);
@@ -1025,6 +1025,13 @@ public class MainForm : GlassForm
         return (el, $"{el.Type}|{el.Locked}|{el.ShapeKind}|{el.Frame}|{el.Fill2 != null}|{el.AutoFit}|{el.Grayscale}|{el.Field}|{el.Symbology}|{Theme.Preference}");
     }
 
+    /// <summary>The Properties heading; a long one ("Rounded rectangle") is smaller, so it stays clear of the buttons beside it.</summary>
+    void SetPropsTitle(string text)
+    {
+        propsTitle.Font = TextRenderer.MeasureText(text, Theme.Heading).Width > Dpi.S(154) ? Theme.Bold : Theme.Heading;
+        propsTitle.Text = text;
+    }
+
     void RebuildPropertiesNow()
     {
         var el = canvas.Selected;
@@ -1041,7 +1048,7 @@ public class MainForm : GlassForm
         else if (many.Count > 1) BuildForMany(b, many);
         else if (el == null)
         {
-            propsTitle.Text = "Properties";
+            SetPropsTitle("Properties");
             b.Empty("Select an item", "Choose an item on the card or add a new one from the toolbar to change it here.");
             b.Gap(16);
             b.Tip("Design tip", "Keep important text at least 3 mm from the card edge.");
@@ -1055,7 +1062,7 @@ public class MainForm : GlassForm
 
     void BuildFor(PropsBuilder b, Element el)
     {
-        propsTitle.Text = el.Type switch { "text" => "Text", "number" => "Card number", "image" => "Picture", "qr" => "QR code", "barcode" => "Barcode", _ => Card.ShapeName(el.ShapeKind) };
+        SetPropsTitle(el.Type switch { "text" => "Text", "number" => "Card number", "image" => "Picture", "qr" => "QR code", "barcode" => "Barcode", _ => Card.ShapeName(el.ShapeKind) });
         if (el.Locked) b.Note("🔒 Locked · it can't be moved, but its content can be changed.");
 
         if (el.IsText || el.Type is "qr" or "barcode")
@@ -1293,7 +1300,7 @@ public class MainForm : GlassForm
     /// same size, lock or unlock them.</summary>
     void BuildForMany(PropsBuilder b, List<Element> items)
     {
-        propsTitle.Text = $"{items.Count} items";
+        SetPropsTitle($"{items.Count} items");
         var free = items.Where(e => !e.Locked).ToList();
         b.Help($"Shift- or Ctrl-click items (on the card or in Layers) to add or remove them. Drag on empty card space to select with a box.{(free.Count < items.Count ? " Locked items stay where they are." : "")}");
         FlowLayoutPanel Buttons(params (string text, string tip, Action click, bool enabled)[] list)
@@ -1395,7 +1402,7 @@ public class MainForm : GlassForm
     /// <summary>The fill-in form: every marked field on both sides, with its content.</summary>
     void BuildFillIn(PropsBuilder b)
     {
-        propsTitle.Text = "Fill in the card";
+        SetPropsTitle("Fill in the card");
         b.Help("Fill in the fields below, or double-click one on the card. Then choose Print cards. The rest of the design is locked (✎ Fill-in in the top bar unlocks it).");
         for (int s = 0; s < 2; s++)
         {

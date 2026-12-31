@@ -7,7 +7,7 @@ namespace CardStudio.UI;
 /// Look and feel, brought over from TeamWork's "glass" style: translucent rounded panels over a softly blurred colour
 /// backdrop, pill buttons, segment bars and a title bar in the window's colour. Five themes as in TeamWork: System,
 /// Light, Dark, and the two gradient themes Sunset (dark) and Sunrise (light), which use a purple (bottom left) to
-/// orange (top right) backdrop and accents in #82209E and #F86500. Custom controls read the palette when they paint;
+/// orange (top right) backdrop and the brand accents #7000BD, #C4456A and #F06A0B. Custom controls read the palette when they paint;
 /// <see cref="Apply"/> colours the standard controls; switching themes re-themes every open window.
 /// </summary>
 public static class Theme
@@ -36,17 +36,21 @@ public static class Theme
     public static Color Text => Dark ? C(0xF2, 0xF2, 0xF5) : C(0x1D, 0x1D, 0x1F);
     public static Color Muted => P(C(0x6E, 0x6E, 0x76), C(0x9C, 0x9C, 0xA6), C(0x6C, 0x60, 0x72), C(0xB4, 0xA2, 0xBC));
     /// <summary>Accent for text, icons, focus rings and outlines.</summary>
-    public static Color Accent => P(C(0x0A, 0x7A, 0xF5), C(0x3D, 0x9B, 0xFF), C(0x82, 0x20, 0x9E), C(0xFF, 0x9A, 0x52));
-    public static Color AccentDeep => P(C(0x00, 0x5F, 0xD8), C(0x1F, 0x6F, 0xE0), C(0x6A, 0x18, 0x82), C(0xC2, 0x4E, 0x00));
+    public static Color Accent => P(C(0x0A, 0x7A, 0xF5), C(0x3D, 0x9B, 0xFF), C(0x70, 0x00, 0xBD), C(0xF0, 0x6A, 0x0B));
+    public static Color AccentDeep => P(C(0x00, 0x5F, 0xD8), C(0x1F, 0x6F, 0xE0), C(0x58, 0x00, 0x9A), C(0xC4, 0x45, 0x6A));
     /// <summary>A solid accent fill under white text.</summary>
-    public static Color AccentFill => Gradient ? (Dark ? C(0xC2, 0x4E, 0x00) : C(0x82, 0x20, 0x9E)) : Accent;
-    /// <summary>Primary buttons and selected items: the gradient purple to a deep orange (gradient themes), else the accent.</summary>
-    public static Color FillFrom => Gradient ? C(0x82, 0x20, 0x9E) : Accent;
-    public static Color FillTo => Gradient ? C(0xC2, 0x4E, 0x00) : AccentDeep;
+    public static Color AccentFill => Gradient ? (Dark ? C(0xC4, 0x45, 0x6A) : C(0x70, 0x00, 0xBD)) : Accent;
+    /// <summary>Primary buttons and selected items: the brand purple to magenta (gradient themes; white text is too faint on the orange), else the accent.</summary>
+    public static Color FillFrom => Gradient ? C(0x70, 0x00, 0xBD) : Accent;
+    public static Color FillTo => Gradient ? C(0xC4, 0x45, 0x6A) : AccentDeep;
     public static float FillAngle => Gradient ? 0f : 90f;
     public static Color Line => P(C(0xE2, 0xE5, 0xEB), C(0x30, 0x31, 0x39), C(0xEC, 0xE0, 0xEA), C(0x3C, 0x2C, 0x42));
     /// <summary>Selected rows and toggles (soft).</summary>
     public static Color AccentSoft => P(C(0xD5, 0xE7, 0xFF), C(0x1F, 0x3B, 0x63), C(0xFD, 0xE0, 0xC8), C(0x5E, 0x2C, 0x14));
+    /// <summary>Text on <see cref="AccentSoft"/> (a switched-on button): the accent, but plain text in Sunset, where orange on brown is too faint.</summary>
+    public static Color OnAccentSoft => Gradient && Dark ? Text : Accent;
+    /// <summary>The strip behind the rulers' numbers: denser over the bright gradients, so the numbers stay readable.</summary>
+    public static Color RulerFill => Color.FromArgb(Gradient ? 200 : Dark ? 120 : 170, Surface);
     /// <summary>The selection outline on the card.</summary>
     public static Color Selection => Accent;
     public static Color Warn => Dark ? C(0x45, 0x37, 0x17) : C(0xFF, 0xF0, 0xD2);
@@ -232,6 +236,7 @@ public static class Theme
         foreach (DataGridViewColumn c in g.Columns)
             if (c.ReadOnly) { c.DefaultCellStyle.ForeColor = Muted; c.DefaultCellStyle.SelectionForeColor = Muted; }
         Native.DarkScroll(g);
+        foreach (var bar in g.Controls.OfType<ScrollBar>()) Native.DarkScroll(bar);   // a table's bars are controls of their own
         g.Invalidate();
     }
 
@@ -249,7 +254,7 @@ public static class Theme
         }
         return Window;
     }
-    static Color Blend(Color top, Color under)
+    internal static Color Blend(Color top, Color under)
     {
         float a = top.A / 255f;
         return Color.FromArgb((int)(top.R * a + under.R * (1 - a)), (int)(top.G * a + under.G * (1 - a)), (int)(top.B * a + under.B * (1 - a)));
@@ -280,7 +285,19 @@ public static class Dpi
     public static int Unscale(int v) => (int)Math.Round(v / F);
 
     /// <summary>Scales a control's position and size, and everything in it, once.</summary>
-    public static void Scale(Control c) { if (F != 1f) c.Scale(new SizeF(F, F)); }
+    public static void Scale(Control c)
+    {
+        ShrinkToContent(c);
+        if (F != 1f) c.Scale(new SizeF(F, F));
+    }
+
+    /// <summary>A panel that measures itself must be able to shrink too (WinForms lets it only grow): its texts have this
+    /// screen's size already, so scaling makes it too big and it would stay so.</summary>
+    static void ShrinkToContent(Control c)
+    {
+        if (c is FlowLayoutPanel { AutoSize: true } or TableLayoutPanel { AutoSize: true }) ((Panel)c).AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        foreach (Control child in c.Controls) ShrinkToContent(child);
+    }
 
     /// <summary>Scales a finished window: its contents and its client size, kept on the screen.</summary>
     public static void ScaleForm(Form form)
@@ -354,9 +371,23 @@ static class Native
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)] struct ScrollInfo { public int Size, Mask, Min, Max, Page, Pos, TrackPos; }
+    [DllImport("user32.dll")] static extern int SetScrollInfo(IntPtr window, int bar, ref ScrollInfo info, bool redraw);
+    static void NoRange(Control c, int bar) { var i = new ScrollInfo { Size = Marshal.SizeOf<ScrollInfo>(), Mask = 1 /* SIF_RANGE */ }; SetScrollInfo(c.Handle, bar, ref i, true); }
+
     public static void DarkScroll(Control c, string kind = "Explorer")
     {
-        void Do() { try { SetWindowTheme(c.Handle, Theme.Dark ? "DarkMode_" + kind : kind == "CFD" ? null : "Explorer", null); } catch { } }
+        void Do()
+        {
+            if (c is ScrollableControl s)
+            {
+                // Windows looks at the scroll range again when it gets new colours. WinForms leaves the old range there
+                // when a bar goes, and the bar came back and stayed.
+                if (!s.HorizontalScroll.Visible) NoRange(s, 0);
+                if (!s.VerticalScroll.Visible) NoRange(s, 1);
+            }
+            try { SetWindowTheme(c.Handle, Theme.Dark ? "DarkMode_" + kind : kind == "CFD" ? null : "Explorer", null); } catch { }
+        }
         if (c.IsHandleCreated) Do(); else c.HandleCreated += (s, e) => Do();
     }
 }
@@ -442,6 +473,12 @@ public class BackdropPanel : Panel
         e.Graphics.DrawImageUnscaled(cache, 0, 0);
     }
 
+    /// <summary>The brand colours behind the glass, purple (bottom left) to orange (top right): as they are (Sunset), or
+    /// washed with 65 % white (Sunrise) so dark text stays readable.</summary>
+    internal static Color[] GradientStops(bool dark) => dark
+        ? new[] { Color.FromArgb(0x70, 0x00, 0xBD), Color.FromArgb(0xC4, 0x45, 0x6A), Color.FromArgb(0xF0, 0x6A, 0x0B) }
+        : new[] { Color.FromArgb(0xCD, 0xA6, 0xE8), Color.FromArgb(0xEA, 0xBE, 0xCB), Color.FromArgb(0xFA, 0xCB, 0xAA) };
+
     void Render()
     {
         cache?.Dispose();
@@ -457,10 +494,8 @@ public class BackdropPanel : Panel
                 {
                     InterpolationColors = new ColorBlend
                     {
-                        Colors = Theme.Dark
-                            ? new[] { Color.FromArgb(0x4A, 0x12, 0x60), Color.FromArgb(0x2B, 0x14, 0x31), Color.FromArgb(0x3A, 0x1A, 0x18), Color.FromArgb(0x7A, 0x30, 0x05) }
-                            : new[] { Color.FromArgb(0xD9, 0xB8, 0xE8), Color.FromArgb(0xEF, 0xE2, 0xF0), Color.FromArgb(0xFB, 0xE6, 0xDA), Color.FromArgb(0xFF, 0xC9, 0x9C) },
-                        Positions = new[] { 0f, 0.42f, 0.62f, 1f },
+                        Colors = GradientStops(Theme.Dark),
+                        Positions = new[] { 0f, 0.5f, 1f },
                     },
                 };
                 g.FillRectangle(lg, 0, 0, sw, sh);
@@ -850,7 +885,7 @@ public class FlatButton : Control
                 tint: Toggle && Checked ? Color.FromArgb(Theme.Dark ? 200 : 230, Theme.AccentSoft)
                     : pressed ? (Theme.Dark ? Color.FromArgb(150, 60, 64, 78) : Color.FromArgb(200, 225, 232, 245))
                     : hover ? (Theme.Dark ? Color.FromArgb(170, 54, 58, 70) : Color.FromArgb(235, 255, 255, 255)) : null);
-            fore = !Enabled ? Theme.Muted : Danger ? Theme.Danger : Toggle && Checked ? Theme.Accent : Theme.Text;
+            fore = !Enabled ? Theme.Muted : Danger ? Theme.Danger : Toggle && Checked ? Theme.OnAccentSoft : Theme.Text;
         }
         if (Focused && ShowFocusCues && Enabled)
         {
@@ -859,6 +894,7 @@ public class FlatButton : Control
             g.DrawPath(fp, path);
         }
         var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        if (Segment) flags |= TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;   // the bold selected text needs a little more room
         var font = Segment && Checked ? Theme.Bold : Font;
         if (Icon != null && Height >= Dpi.S(40))
         {

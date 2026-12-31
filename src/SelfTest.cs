@@ -28,7 +28,7 @@ static class SelfTest
             switch (args[0])
             {
                 case "--selftest" when args.Length >= 2: return Tests(args[1]);
-                case "--shots" when args.Length >= 2: return Shots(args[1]);
+                case "--shots" when args.Length >= 2: return Shots(args[1], args.Length > 2 ? args[2] : null);
                 case "--interact" when args.Length >= 2: return Interact(args[1]);
                 case "--probe" when args.Length >= 2: return Probe(args[1]);
                 case "--bench" when args.Length >= 2: return Bench(args[1]);
@@ -53,6 +53,16 @@ static class SelfTest
         Directory.CreateDirectory(dir);
         Storage.OverrideDir = Path.Combine(dir, "data");
         if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
+
+        // ── Themes ──
+        var themeBefore = Theme.Preference;
+        foreach (var mode in new[] { Theme.Mode.Light, Theme.Mode.Dark, Theme.Mode.Sunrise, Theme.Mode.Sunset })
+        {
+            Theme.Init(mode);
+            var faint = SelfTestFit.Faint();
+            Check(faint.Count == 0, $"text is readable (4.5:1) in the {mode} theme" + (faint.Count == 0 ? "" : ": " + string.Join("; ", faint)));
+        }
+        Theme.Init(themeBefore);
 
         // ── Model and file format ──
         var jumper = Templates.JumperTagForTests();
@@ -889,13 +899,18 @@ static class SelfTest
 
     // ── Screenshots ──
 
-    static int Shots(string outDir)
+    /// <summary>What didn't fit in a window --shots took (it also goes into cut-off.txt, and the run then ends with code 1).</summary>
+    static readonly List<string> cutOff = new();
+
+    /// <summary>Pictures of every window; with a theme's name only that theme, so the themes can run side by side (each in a folder of its own).</summary>
+    static int Shots(string outDir, string only = null)
     {
+        cutOff.Clear();
         Directory.CreateDirectory(outDir);
         Storage.OverrideDir = Path.Combine(outDir, "data");
         if (Directory.Exists(Storage.OverrideDir)) Directory.Delete(Storage.OverrideDir, true);
         var settings = new Settings { NextCardNumber = "JTH001" };
-        foreach (var mode in new[] { Theme.Mode.Light, Theme.Mode.Dark, Theme.Mode.Sunrise, Theme.Mode.Sunset })
+        foreach (var mode in new[] { Theme.Mode.Light, Theme.Mode.Dark, Theme.Mode.Sunrise, Theme.Mode.Sunset }.Where(m => only == null || m.ToString().Equals(only, StringComparison.OrdinalIgnoreCase)))
         {
             Theme.Init(mode); bool dark = mode != Theme.Mode.Light; string tag = mode == Theme.Mode.Light ? "" : "-" + mode.ToString().ToLowerInvariant();
             Storage.SaveCurrent(Templates.JumperTagForTests());
@@ -1143,7 +1158,8 @@ static class SelfTest
             }
             main.Close();
         }
-        return 0;
+        File.WriteAllLines(Path.Combine(outDir, "cut-off.txt"), cutOff);
+        return cutOff.Count > 0 ? 1 : 0;
     }
 
     // ── Interaction: drives the real window with mouse and key messages ──
@@ -1256,7 +1272,7 @@ static class SelfTest
         Application.DoEvents();
         Check(FindAll<TextBox>(main).Any(t => t.Text == "Jumper Tag"), "the properties panel shows its text");
 
-        Drag(canvas, c, new Point(c.X + 60, c.Y + 40));
+        Drag(canvas, c, new Point(c.X + Dpi.S(60), c.Y + Dpi.S(40)));
         Check(title.X > x0 + 20 && title.Y > y0 + 20, "dragging moves it");
         Check(main.Controls.Count > 0 && File.Exists(Storage.CurrentFile), "design is autosaved");
 
@@ -1891,6 +1907,7 @@ static class SelfTest
 
     static void Snap(Form f, string path)
     {
+        cutOff.AddRange(SelfTestFit.CutOff(f).Select(t => Path.GetFileNameWithoutExtension(path) + ": " + t));
         using var b = new Bitmap(f.Width, f.Height);
         f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
         b.Save(path, ImageFormat.Png);
