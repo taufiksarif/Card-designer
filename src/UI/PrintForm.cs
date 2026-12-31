@@ -413,7 +413,7 @@ public class PrintForm : GlassForm
         foreach (var card in results.GroupBy(r => r.Job.Index))
         {
             string no = card.First().Job.Number;
-            var panel = new Panel { Width = preview.ClientSize.Width - Dpi.S(24), Height = 10, Margin = new Padding(0, 0, 0, Dpi.S(10)), BackColor = Color.Transparent };
+            var panel = new Panel { Width = preview.ClientSize.Width - Math.Max(Dpi.S(24), SystemInformation.VerticalScrollBarWidth + Dpi.S(4)), Height = 10, Margin = new Padding(0, 0, 0, Dpi.S(10)), BackColor = Color.Transparent };
             string rowLabel = o.Data != null ? $" · row {o.RowOf(card.Key) + 1}" : "";
             panel.Controls.Add(new Caption($"Card {card.Key + 1} of {o.Quantity}{(no != "" ? $" · {no}" : "")}{rowLabel}", Theme.SmallBold).At(0, 0));
             int x = 0, h = 0;

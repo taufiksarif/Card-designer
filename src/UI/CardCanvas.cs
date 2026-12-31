@@ -199,15 +199,31 @@ public class CardCanvas : Control
         return null;
     }
 
-    RectangleF AddTextButton
+    // ── The hint on an empty card ──
+
+    const string PromptStar = "✦", PromptTitle = "Start your card design", PromptHint = "Add text, an image, or a QR code from the toolbar above.";
+    const TextFormatFlags PromptFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak;
+
+    /// <summary>Where the hint's lines and its button go: measured, so they fit at every display scaling. On a card that is
+    /// small on screen the star goes first, then the hint, then the title (an empty rectangle: not shown).</summary>
+    (Rectangle Star, Rectangle Title, Rectangle Hint, RectangleF Button) PromptLayout()
     {
-        get
-        {
-            var o = Origin; var s = CardSize;
-            float w = 96 * Dpi, h = 30 * Dpi;
-            return new RectangleF(o.X + (s.Width - w) / 2, o.Y + s.Height / 2 + 30 * Dpi, w, h);
-        }
+        var o = Origin; var s = CardSize;
+        int side = Dpis(10), width = Math.Max(1, (int)s.Width - 2 * side), left = (int)o.X + side;
+        int High(string text, Font font) => TextRenderer.MeasureText(text, font, new Size(width, int.MaxValue), PromptFlags) is var m && m.Width <= width ? m.Height : 0;
+        int star = High(PromptStar, Theme.Glyph16), title = High(PromptTitle, Theme.Bold), hint = High(PromptHint, Theme.Small);
+        float w = 96 * Dpi, h = 30 * Dpi, gap = 14 * Dpi, room = s.Height - 2 * side;
+        if (star + title + hint + gap + h > room) star = 0;
+        if (title + hint + gap + h > room) hint = 0;
+        if (title + gap + h > room) title = 0;
+        int text = star + title + hint;
+        float y = o.Y + (s.Height - (text > 0 ? text + gap : 0) - h) / 2;
+        Rectangle Next(int high) { var r = high > 0 ? new Rectangle(left, (int)y, width, high) : Rectangle.Empty; y += high; return r; }
+        var (a, b, c) = (Next(star), Next(title), Next(hint));
+        return (a, b, c, new RectangleF(o.X + (s.Width - w) / 2, y + (text > 0 ? gap : 0), w, h));
     }
+    static int Dpis(int v) => CardStudio.UI.Dpi.S(v);
+    RectangleF AddTextButton => PromptLayout().Button;
 
     // ── Painting ──
 
@@ -242,7 +258,7 @@ public class CardCanvas : Control
             using var pen = new Pen(Color.FromArgb(110, Theme.Accent), 1) { DashStyle = DashStyle.Dot };
             g.DrawRectangle(pen, o.X + mx, o.Y + my, size.Width - 2 * mx, size.Height - 2 * my);
         }
-        if (Project.Elements[Side].Count == 0) PaintEmptyPrompt(g, o, size);
+        if (Project.Elements[Side].Count == 0) PaintEmptyPrompt(g);
         if (guidesX.Count + guidesY.Count > 0)
         {
             using var pen = new Pen(Color.FromArgb(220, 0xE0, 0x3E, 0x8C), 1) { DashStyle = DashStyle.Dash };
@@ -282,16 +298,14 @@ public class CardCanvas : Control
         }
     }
 
-    void PaintEmptyPrompt(Graphics g, PointF o, SizeF size)
+    void PaintEmptyPrompt(Graphics g)
     {
-        var mid = o.Y + size.Height / 2;
-        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(g, "✦", Theme.Glyph16, new Rectangle((int)o.X, (int)(mid - 62 * Dpi), (int)size.Width, 30), Theme.Accent, flags);
-        TextRenderer.DrawText(g, "Start your card design", Theme.Bold, new Rectangle((int)o.X, (int)(mid - 30 * Dpi), (int)size.Width, 22), Color.FromArgb(0x1F, 0x2B, 0x28), flags);
-        TextRenderer.DrawText(g, "Add text, an image, or a QR code from the toolbar above.", Theme.Small, new Rectangle((int)o.X, (int)(mid - 8 * Dpi), (int)size.Width, 20), Color.FromArgb(0x6F, 0x7E, 0x79), flags);
-        var b = AddTextButton;
+        var (star, title, hint, b) = PromptLayout();
+        if (!star.IsEmpty) TextDraw.Draw(g, PromptStar, Theme.Glyph16, star, Theme.Accent, PromptFlags);
+        if (!title.IsEmpty) TextDraw.Draw(g, PromptTitle, Theme.Bold, title, Color.FromArgb(0x1F, 0x2B, 0x28), PromptFlags);
+        if (!hint.IsEmpty) TextDraw.Draw(g, PromptHint, Theme.Small, hint, Color.FromArgb(0x6F, 0x7E, 0x79), PromptFlags);
         Theme.PaintFill(g, b, b.Height / 2);
-        TextRenderer.DrawText(g, "Add text", Theme.Bold, Rectangle.Round(b), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextDraw.Draw(g, "Add text", Theme.Bold, Rectangle.Round(b), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 
     void Outline(Graphics g, Element e, Color color, bool dashed)
@@ -661,13 +675,13 @@ public class CardCanvas : Control
         {
             float x = o.X + mm * ppm, len = Math.Abs(mm % 10) < 0.01f ? band * 0.7f : Math.Abs(mm % 5) < 0.01f ? band * 0.45f : band * 0.25f;
             g.DrawLine(tick, x, top.Bottom, x, top.Bottom - len);
-            if (labels && Math.Abs(mm % 10) < 0.01f && mm > 0) TextRenderer.DrawText(g, ((int)mm).ToString(), Theme.Eyebrow, new Point((int)x + 2, (int)top.Y), Theme.Muted, TextFormatFlags.NoPadding);
+            if (labels && Math.Abs(mm % 10) < 0.01f && mm > 0) TextDraw.Draw(g, ((int)mm).ToString(), Theme.Eyebrow, new Point((int)x + 2, (int)top.Y), Theme.Muted, TextFormatFlags.NoPadding);
         }
         for (float mm = 0; mm <= Project.Height + 0.01f; mm += minorStep)
         {
             float y = o.Y + mm * ppm, len = Math.Abs(mm % 10) < 0.01f ? band * 0.7f : Math.Abs(mm % 5) < 0.01f ? band * 0.45f : band * 0.25f;
             g.DrawLine(tick, left.Right, y, left.Right - len, y);
-            if (labels && Math.Abs(mm % 10) < 0.01f && mm > 0) TextRenderer.DrawText(g, ((int)mm).ToString(), Theme.Eyebrow, new Point((int)left.X, (int)y + 1), Theme.Muted, TextFormatFlags.NoPadding);
+            if (labels && Math.Abs(mm % 10) < 0.01f && mm > 0) TextDraw.Draw(g, ((int)mm).ToString(), Theme.Eyebrow, new Point((int)left.X, (int)y + 1), Theme.Muted, TextFormatFlags.NoPadding);
         }
         // where the pointer is
         if (pointerMm is { } p)
@@ -932,8 +946,9 @@ public class CardCanvas : Control
         const string text = "Drag the picture · wheel to zoom · Enter when done";
         var size = TextRenderer.MeasureText(text, Theme.Small);
         var r = new RectangleF(b.X + (b.Width - size.Width - 16 * Dpi) / 2, b.Bottom + 8 * Dpi, size.Width + 16 * Dpi, size.Height + 8 * Dpi);
+        r.X = Math.Max(0, Math.Min(r.X, Width - r.Width)); r.Y = Math.Max(0, Math.Min(r.Y, Height - r.Height - 2 * Dpi));   // in view, also for a picture at the edge
         using (var path = Theme.Round(r, r.Height / 2)) using (var bg = new SolidBrush(Color.FromArgb(230, 30, 30, 36))) g.FillPath(bg, path);
-        TextRenderer.DrawText(g, text, Theme.Small, Rectangle.Round(r), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextDraw.Draw(g, text, Theme.Small, Rectangle.Round(r), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 
     // ── Typing on the card ──

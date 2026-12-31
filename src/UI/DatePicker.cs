@@ -76,17 +76,17 @@ public class DatePicker : Control
         void Arrow(Rectangle r, string glyph, int id)
         {
             if (hover == id) using (var b = new SolidBrush(Theme.Hover)) FillRound(g, b, r, Dpi.S(6));
-            TextRenderer.DrawText(g, glyph, Theme.Bold, r, Theme.Text, centre);
+            TextDraw.Draw(g, glyph, Theme.Bold, r, Theme.Text, centre);
         }
         Arrow(PrevRect, "‹", Prev);
         Arrow(NextRect, "›", Next);
-        TextRenderer.DrawText(g, month.ToString("MMMM yyyy", CultureInfo.CurrentCulture), Theme.Bold, new Rectangle(PrevRect.Right, pad, NextRect.Left - PrevRect.Right, Dpi.S(26)), Theme.Text, centre);
+        TextDraw.Draw(g, month.ToString("MMMM yyyy", CultureInfo.CurrentCulture), Theme.Bold, new Rectangle(PrevRect.Right, pad, NextRect.Left - PrevRect.Right, Dpi.S(26)), Theme.Text, centre);
 
         // the days of the week
         var names = CultureInfo.CurrentCulture.DateTimeFormat.AbbreviatedDayNames;
         int first = (int)CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
         for (int c = 0; c < 7; c++)
-            TextRenderer.DrawText(g, names[(first + c) % 7], Theme.Small, new Rectangle(pad + c * cellW, pad + headH, cellW, weekH), Theme.Muted, centre);
+            TextDraw.Draw(g, names[(first + c) % 7], Theme.Small, new Rectangle(pad + c * cellW, pad + headH, cellW, weekH), Theme.Muted, centre);
 
         // the days
         var day0 = FirstCell;
@@ -99,7 +99,7 @@ public class DatePicker : Control
             else if (hover == i) using (var b = new SolidBrush(Theme.Hover)) FillRound(g, b, r, Dpi.S(7));
             if (today && !isChosen) using (var ring = new Pen(Theme.Accent, Dpi.S(1.5f))) DrawRound(g, ring, r, Dpi.S(7));
             var colour = isChosen ? Theme.OnAccent : !inMonth ? Theme.Muted : today ? Theme.Accent : Theme.Text;
-            TextRenderer.DrawText(g, day.Day.ToString(CultureInfo.CurrentCulture), isChosen || today ? Theme.Bold : Theme.UiFont, r, colour, centre);
+            TextDraw.Draw(g, day.Day.ToString(CultureInfo.CurrentCulture), isChosen || today ? Theme.Bold : Theme.UiFont, r, colour, centre);
         }
 
         // Today · Clear
@@ -107,7 +107,7 @@ public class DatePicker : Control
         foreach (var (r, text, id) in new[] { (TodayRect, "Today", TodayButton), (ClearRect, "Clear", ClearButton) })
         {
             if (hover == id) using (var b = new SolidBrush(Theme.Hover)) FillRound(g, b, r, Dpi.S(6));
-            TextRenderer.DrawText(g, text, Theme.Bold, r, id == TodayButton ? Theme.Accent : Theme.Muted, centre);
+            TextDraw.Draw(g, text, Theme.Bold, r, id == TodayButton ? Theme.Accent : Theme.Muted, centre);
         }
     }
 

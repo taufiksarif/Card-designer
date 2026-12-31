@@ -1166,7 +1166,30 @@ static class SelfTest
                 blank.LoadStartDesign();
                 blank.Show(); Application.DoEvents();
                 Snap(blank, Path.Combine(outDir, "main-empty.png"));
+                foreach (int zoomed in new[] { 25, 50, 75, 200 })   // the hint fits a card of any size on screen
+                {
+                    CallWith(blank, "SetZoom", zoomed); Application.DoEvents();
+                    Snap(blank, Path.Combine(outDir, $"main-empty-{zoomed}.png"));
+                }
+                CallWith(blank, "SetZoom", 100);
+                var upright = FindAll<CardCanvas>(blank).First();
+                (upright.Project.Width, upright.Project.Height) = (upright.Project.Height, upright.Project.Width);
+                upright.DesignChanged(); CallWith(blank, "RefreshAll"); Application.DoEvents();
+                Snap(blank, Path.Combine(outDir, "main-empty-upright.png"));
                 blank.Close();
+            }
+            // framing a picture, with its hint
+            var framed = new Element { Type = "image", Src = canvas.Project.BackgroundImage(1), X = 330, Y = 60, W = 120, H = 120, Name = "Photo" };
+            canvas.Project.Elements[canvas.Side].Add(framed); canvas.DesignChanged(); canvas.BeginCrop(framed); Application.DoEvents();
+            Snap(main, Path.Combine(outDir, $"main-framing{tag}.png"));
+            (framed.X, framed.Y) = (400, 208); canvas.DesignChanged(); CallWith(main, "SetZoom", 145); Application.DoEvents();   // in the corner: the hint stays in view
+            Snap(main, Path.Combine(outDir, $"main-framing-corner{tag}.png"));
+            CallWith(main, "SetZoom", 100);
+            canvas.EndCrop(); canvas.Project.Elements[canvas.Side].Remove(framed); canvas.Selected = null; canvas.DesignChanged();
+            using (var about = new AboutForm { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) })
+            {
+                about.Show(); Application.DoEvents();
+                Snap(about, Path.Combine(outDir, $"about{tag}.png"));
             }
             main.Close();
         }
@@ -1922,7 +1945,9 @@ static class SelfTest
     {
         cutOff.AddRange(SelfTestFit.CutOff(f).Select(t => Path.GetFileNameWithoutExtension(path) + ": " + t));
         using var b = new Bitmap(f.Width, f.Height);
-        f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+        var name = Path.GetFileNameWithoutExtension(path);
+        TextDraw.CutOff = t => { if (!cutOff.Contains(name + ": " + t)) cutOff.Add(name + ": " + t); };
+        try { f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height)); } finally { TextDraw.CutOff = null; }
         b.Save(path, ImageFormat.Png);
     }
 

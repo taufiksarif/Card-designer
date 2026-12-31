@@ -1,8 +1,8 @@
 # Builds CardStudio.exe on GitHub's Windows machine, runs the self-test, and attaches the exe to a GitHub Release.
 #
 # To make a release: set <Version> in src/CardStudio.csproj, commit, then push a tag with the same version:
-#   git tag v2.1.9
-#   git push origin v2.1.9
+#   git tag v2.1.10
+#   git push origin v2.1.10
 # "Run workflow" on the Actions tab builds the exe without a release (download it from the run's artifacts).
 name: Build and release
 

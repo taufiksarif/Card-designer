@@ -898,18 +898,18 @@ public class FlatButton : Control
         var font = Segment && Checked ? Theme.Bold : Font;
         if (Icon != null && Height >= Dpi.S(40))
         {
-            TextRenderer.DrawText(g, Icon, IconFont ?? DefaultIcon, new Rectangle(0, Dpi.S(3) + dy, Width, Height - Dpi.S(18)), Primary ? fore : Enabled ? Theme.Accent : Theme.Muted, flags);
-            TextRenderer.DrawText(g, Text, Theme.Small, new Rectangle(0, Height - Dpi.S(19) + dy, Width, Dpi.S(15)), fore, flags);
+            TextDraw.Draw(g, Icon, IconFont ?? DefaultIcon, new Rectangle(0, Dpi.S(3) + dy, Width, Height - Dpi.S(18)), Primary ? fore : Enabled ? Theme.Accent : Theme.Muted, flags);
+            TextDraw.Draw(g, Text, Theme.Small, new Rectangle(0, Height - Dpi.S(19) + dy, Width, Dpi.S(15)), fore, flags);
         }
         else if (Icon != null && !string.IsNullOrEmpty(Text))
         {
             var iconFont = IconFont ?? Font;
             int iw = TextRenderer.MeasureText(Icon, iconFont, Size.Empty, TextFormatFlags.NoPadding).Width, tw = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.NoPadding).Width;
             int x = (Width - iw - tw - 6) / 2;
-            TextRenderer.DrawText(g, Icon, iconFont, new Rectangle(x, dy, iw + 2, Height), fore, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, Text, font, new Rectangle(x + iw + 6, dy, tw + 4, Height), fore, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            TextDraw.Draw(g, Icon, iconFont, new Rectangle(x, dy, iw + 2, Height), fore, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            TextDraw.Draw(g, Text, font, new Rectangle(x + iw + 6, dy, tw + 4, Height), fore, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
-        else TextRenderer.DrawText(g, Icon ?? Text, Icon != null ? IconFont ?? Font : font, new Rectangle(0, dy, Width, Height), fore, flags);
+        else TextDraw.Draw(g, Icon ?? Text, Icon != null ? IconFont ?? Font : font, new Rectangle(0, dy, Width, Height), fore, flags);
     }
 }
 

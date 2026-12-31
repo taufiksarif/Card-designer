@@ -1815,10 +1815,10 @@ sealed class LayerList : ListBox
         if (sel) Theme.PaintFill(g, new RectangleF(bounds.X + 2, bounds.Y + 2, bounds.Width - 4, bounds.Height - 4), Dpi.S(10f), alpha: Theme.Dark ? 200 : 235);
         string glyph = el.Type switch { "text" => "T", "image" => "▧", "qr" => "▦", "barcode" => "▥", "number" => "#", _ => "◩" };
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
-        TextRenderer.DrawText(g, glyph, Theme.Glyph9, new Rectangle(bounds.X + Dpi.S(10), bounds.Y, Dpi.S(20), bounds.Height), sel ? Theme.OnAccent : Enabled ? Theme.Accent : Theme.Muted, flags);
+        TextDraw.Draw(g, glyph, Theme.Glyph9, new Rectangle(bounds.X + Dpi.S(10), bounds.Y, Dpi.S(20), bounds.Height), sel ? Theme.OnAccent : Enabled ? Theme.Accent : Theme.Muted, flags);
         var name = el.DisplayName.Replace("\n", " ");
-        TextRenderer.DrawText(g, name, Theme.UiFont, new Rectangle(bounds.X + Dpi.S(32), bounds.Y, bounds.Width - Dpi.S(64), bounds.Height), sel ? Theme.OnAccent : Enabled ? Theme.Text : Theme.Muted, flags);
-        TextRenderer.DrawText(g, el.Locked ? "🔒" : "🔓", Theme.Emoji8, new Rectangle(bounds.Right - Dpi.S(30), bounds.Y, Dpi.S(24), bounds.Height), sel ? Theme.OnAccent : el.Locked ? Theme.Text : Theme.Muted, flags);
+        TextDraw.Draw(g, name, Theme.UiFont, new Rectangle(bounds.X + Dpi.S(32), bounds.Y, bounds.Width - Dpi.S(64), bounds.Height), sel ? Theme.OnAccent : Enabled ? Theme.Text : Theme.Muted, flags);
+        TextDraw.Draw(g, el.Locked ? "🔒" : "🔓", Theme.Emoji8, new Rectangle(bounds.Right - Dpi.S(30), bounds.Y, Dpi.S(24), bounds.Height), sel ? Theme.OnAccent : el.Locked ? Theme.Text : Theme.Muted, flags);
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -1842,10 +1842,10 @@ sealed class BrandMark : Control
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         logo ??= AppIcon.Picture(Dpi.S(42));   // the app icon, drawn at its own size
         g.DrawImageUnscaled(logo, -Dpi.S(2), 0);
-        TextRenderer.DrawText(g, "card", Theme.Brand, new Point(Dpi.S(46), Dpi.S(3)), Theme.Text, TextFormatFlags.NoPadding);
+        TextDraw.Draw(g, "card", Theme.Brand, new Point(Dpi.S(46), Dpi.S(3)), Theme.Text, TextFormatFlags.NoPadding);
         int w = TextRenderer.MeasureText(g, "card", Theme.Brand, Size.Empty, TextFormatFlags.NoPadding).Width;
-        TextRenderer.DrawText(g, "studio", Theme.BrandLight, new Point(Dpi.S(46) + w, Dpi.S(3)), Theme.Accent, TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(g, "DESIGN · PERSONALIZE · PRINT", Theme.Eyebrow, new Point(Dpi.S(47), Dpi.S(27)), Theme.Muted, TextFormatFlags.NoPadding);
+        TextDraw.Draw(g, "studio", Theme.BrandLight, new Point(Dpi.S(46) + w, Dpi.S(3)), Theme.Accent, TextFormatFlags.NoPadding);
+        TextDraw.Draw(g, "DESIGN · PERSONALIZE · PRINT", Theme.Eyebrow, new Point(Dpi.S(47), Dpi.S(27)), Theme.Muted, TextFormatFlags.NoPadding);
     }
 }
 
@@ -1872,10 +1872,10 @@ sealed class PrintShortcut : Control
         float iconSize = Dpi.S(34f);
         var icon = new RectangleF(r.X + Dpi.S(10), r.Y + (r.Height - iconSize) / 2, iconSize, iconSize);
         Theme.PaintFill(g, icon, 10);
-        TextRenderer.DrawText(g, "▣", Theme.Glyph12, Rectangle.Round(icon), Theme.OnAccent, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, "Print cards", Theme.Bold, new Point((int)r.X + Dpi.S(54), (int)r.Y + Dpi.S(10)), Theme.Text, TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(g, "One card, or a numbered run", Theme.Small, new Point((int)r.X + Dpi.S(54), (int)r.Y + Dpi.S(29)), Theme.Muted, TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(g, "→", Theme.Bold, new Rectangle((int)r.Right - Dpi.S(30), (int)r.Y, Dpi.S(20), (int)r.Height), Theme.Accent, TextFormatFlags.VerticalCenter);
+        TextDraw.Draw(g, "▣", Theme.Glyph12, Rectangle.Round(icon), Theme.OnAccent, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoClipping);
+        TextDraw.Draw(g, "Print cards", Theme.Bold, new Point((int)r.X + Dpi.S(54), (int)r.Y + Dpi.S(10)), Theme.Text, TextFormatFlags.NoPadding);
+        TextDraw.Draw(g, "One card, or a numbered run", Theme.Small, new Point((int)r.X + Dpi.S(54), (int)r.Y + Dpi.S(29)), Theme.Muted, TextFormatFlags.NoPadding);
+        TextDraw.Draw(g, "→", Theme.Bold, new Rectangle((int)r.Right - Dpi.S(30), (int)r.Y, Dpi.S(20), (int)r.Height), Theme.Accent, TextFormatFlags.VerticalCenter);
     }
 }
 

@@ -183,7 +183,7 @@ sealed class TickList : ListBox
                 g.DrawLines(pen, new[] { new PointF(box.X + size * 0.24f, box.Y + size * 0.52f), new PointF(box.X + size * 0.43f, box.Y + size * 0.70f), new PointF(box.X + size * 0.77f, box.Y + size * 0.32f) });
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
-        TextRenderer.DrawText(g, Items[e.Index].ToString(), Theme.UiFont, new Rectangle(b.X + Dpi.S(32), b.Y, b.Width - Dpi.S(36), b.Height), on ? Theme.Text : Theme.Muted, flags);
+        TextDraw.Draw(g, Items[e.Index].ToString(), Theme.UiFont, new Rectangle(b.X + Dpi.S(32), b.Y, b.Width - Dpi.S(36), b.Height), on ? Theme.Text : Theme.Muted, flags);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) { using var b = new SolidBrush(Theme.Surface); e.Graphics.FillRectangle(b, ClientRectangle); }
